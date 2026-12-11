@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 
 let ws = null, ctx = null, stream = null, captureNode = null, videoTimer = null;
 let ttsRate = 24000, retry = 500, pingTimer = null;
+let starting = false, reconnectTimer = null, replaced = false;
 const canvas = document.createElement("canvas");
 
 // ---------------------------------------------------------------- playback
@@ -19,12 +20,17 @@ function onAudio(buf) {
   const dv = new DataView(buf);
   const turn = dv.getUint32(1, true);
   if (turn <= play.cancelledUpTo) return;           // audio from an interrupted turn
+  if (play.turn !== null && turn < play.turn) return; // a late chunk of an older answer: never over a newer one
   const pcm = new Int16Array(buf.slice(9));         // copy: offset 9 is not 2-byte aligned
   const ab = ctx.createBuffer(1, pcm.length, ttsRate);
   const ch = ab.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
 
-  if (play.turn !== turn) { play.turn = turn; play.nextTime = 0; play.items = []; play.turnStart = ctx.currentTime + 0.015; }
+  if (play.turn !== turn) {
+    silenceAll();                       // never two answers at once: the newer one wins
+    play.resumable = null;
+    play.turn = turn; play.nextTime = 0; play.items = []; play.turnStart = ctx.currentTime + 0.015;
+  }
   schedule(ab, turn);
 }
 
@@ -52,6 +58,12 @@ function schedule(ab, turn) {
   };
 }
 
+function silenceAll() {
+  for (const s of play.sources) { s.onended = null; try { s.stop(); } catch (_) {} }
+  play.sources.clear();
+  play.playing = false;
+}
+
 function stopPlayback(turnId) {
   const now = ctx.currentTime;
   const played = play.playing ? Math.max(0, (now - play.turnStart) * 1000) : 0;
@@ -71,7 +83,7 @@ function stopPlayback(turnId) {
 function resumePlayback(turnId) {
   const r = play.resumable;
   play.resumable = null;
-  if (!r || r.turn !== turnId) return;
+  if (!r || r.turn !== turnId || play.playing) return;   // never resume over another answer
   play.turn = turnId; play.nextTime = 0; play.turnStart = ctx.currentTime + 0.015;
   for (const ab of r.bufs) schedule(ab, turnId);
   const el = document.querySelector(`.msg.agent[data-turn="${turnId}"]`);
@@ -91,14 +103,26 @@ function sendBinary(kind, payload) {
 }
 
 function connect() {
-  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
-  ws.binaryType = "arraybuffer";
-  ws.onopen = () => { retry = 500; $("conn").textContent = "connected"; $("conn").className = "badge on"; };
-  ws.onclose = () => {
-    $("conn").textContent = stream ? "reconnecting…" : "disconnected"; $("conn").className = "badge off";
-    if (stream) setTimeout(connect, (retry = Math.min(retry * 2, 8000)));   // keep capturing, retry
+  // Exactly one socket per page: close any previous one and ignore events from stale sockets,
+  // otherwise two server sessions would both answer and the user hears two voices.
+  clearTimeout(reconnectTimer);
+  if (ws) { const old = ws; ws = null; old.onclose = old.onmessage = null; try { old.close(); } catch (_) {} }
+  const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws = sock;
+  sock.binaryType = "arraybuffer";
+  sock.onopen = () => {
+    if (sock !== ws) return;
+    retry = 500; $("conn").textContent = "connected"; $("conn").className = "badge on";
   };
-  ws.onmessage = (ev) => {
+  sock.onclose = (ev) => {
+    if (sock !== ws) return;
+    ws = null;
+    if (ev.code === 4000 || replaced) return;   // another tab took over: do not fight it
+    $("conn").textContent = stream ? "reconnecting…" : "disconnected"; $("conn").className = "badge off";
+    if (stream) reconnectTimer = setTimeout(connect, (retry = Math.min(retry * 2, 8000)));
+  };
+  sock.onmessage = (ev) => {
+    if (sock !== ws) return;
     if (typeof ev.data !== "string") {
       if (new Uint8Array(ev.data, 0, 1)[0] === AUDIO_OUT) onAudio(ev.data);
       return;
@@ -113,13 +137,21 @@ let agentEl = null;
 
 function handle(m) {
   switch (m.type) {
-    case "hello":
+    case "hello":   // new server session: its turn numbers start again from 1
+      if (ctx) silenceAll();
+      play.turn = null; play.cancelledUpTo = 0; play.resumable = null; play.items = []; play.nextTime = 0;
       ttsRate = m.config.tts_sample_rate;
       $("providers").textContent = `${m.config.providers} · ${m.llm_model}`;
       $("providers").className = "badge on";
       $("visionMode").value = m.config.vision_mode;
       break;
     case "state": setPill(m.state); break;
+    case "replaced":   // the agent was opened in another tab/window: only one may speak
+      replaced = true;
+      stop();
+      $("conn").textContent = "open in another tab"; $("conn").className = "badge off";
+      addMsg("agent", "This session moved to another tab or window. Click Start to use it here.");
+      break;
     case "vad": $("vadBar").style.width = `${Math.round(m.p * 100)}%`;
       $("vadBar").style.background = m.speech ? "var(--warn)" : "var(--ok)"; break;
     case "transcript": $("interim").textContent = m.text; break;
@@ -217,6 +249,13 @@ function addKeyframe(k) {
 
 // ---------------------------------------------------------------- capture
 async function start() {
+  if (starting || stream) return;      // a second click while starting must not start a second agent
+  starting = true; replaced = false;
+  $("startBtn").disabled = true;
+  try { await startInner(); } finally { starting = false; $("startBtn").disabled = false; }
+}
+
+async function startInner() {
   stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     video: { width: { ideal: 640 }, height: { ideal: 480 } },
@@ -252,11 +291,14 @@ function startVideo() {
 function stop() {
   clearInterval(videoTimer);
   clearInterval(pingTimer);
+  clearTimeout(reconnectTimer);
+  if (ctx) silenceAll();
   if (stream) stream.getTracks().forEach((t) => t.stop());
   if (ctx) ctx.close();
   const w = ws;
   stream = ctx = ws = null;
-  if (w && w.readyState <= 1) w.close();
+  if (w) { w.onclose = w.onmessage = null; if (w.readyState <= 1) w.close(); }
+  $("conn").textContent = replaced ? "open in another tab" : "disconnected"; $("conn").className = "badge off";
   $("startBtn").textContent = "Start";
   setPill("idle");
 }

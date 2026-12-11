@@ -242,3 +242,35 @@ async def test_echo_of_agent_speech_is_not_a_turn(tmp_path):
     await wait_for(lambda: "resume" in out.types(), timeout=2.0)
     assert "user_turn" not in out.types()[out.types().index("interrupt"):]  # no new turn
     loop_task.cancel()
+
+
+def test_second_connection_replaces_the_first(monkeypatch, tmp_path):
+    """Only one agent may speak: a new tab takes over and the old session is told to stop."""
+    monkeypatch.setenv("VAD_BACKEND", "energy")
+    monkeypatch.setenv("METRICS_DIR", str(tmp_path))
+    from starlette.websockets import WebSocketDisconnect
+
+    from server.main import app
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as first:
+            assert first.receive_json()["type"] == "hello"
+            with client.websocket_connect("/ws") as second:
+                assert second.receive_json()["type"] == "hello"
+                got_replaced, closed_code = False, None
+                try:
+                    for _ in range(50):
+                        m = first.receive()
+                        if m.get("type") == "websocket.close":
+                            closed_code = m.get("code")
+                            break
+                        if m.get("text") and json.loads(m["text"]).get("type") == "replaced":
+                            got_replaced = True
+                except WebSocketDisconnect as e:
+                    closed_code = e.code
+                assert got_replaced and closed_code == 4000
+                second.send_json({"type": "ping", "client_ts": 1})   # the new session still works
+                for _ in range(50):
+                    m = second.receive_json()
+                    if m["type"] == "pong":
+                        break
+                assert m["type"] == "pong"

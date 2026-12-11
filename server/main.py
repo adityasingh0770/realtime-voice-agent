@@ -88,7 +88,18 @@ async def metrics_summary(session: str | None = None):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
-    await Session(ws, app.state.settings, app.state.providers).run()
+    # One agent voice at a time: a new tab/connection takes over and the previous session is
+    # muted and closed. Two live sessions would both hear the mic and both answer out loud.
+    session = Session(ws, app.state.settings, app.state.providers)
+    previous = getattr(app.state, "active_session", None)
+    app.state.active_session = session
+    if previous is not None:
+        await previous.replace()
+    try:
+        await session.run()
+    finally:
+        if getattr(app.state, "active_session", None) is session:
+            app.state.active_session = None
 
 
 def main() -> None:

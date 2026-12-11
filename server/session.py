@@ -40,6 +40,7 @@ class Outbound:
         self._q: asyncio.PriorityQueue = asyncio.PriorityQueue()
         self._seq = itertools.count()
         self._cancelled: set[int] = set()
+        self.muted = False  # set when this session is replaced: no more audio may leave
 
     def json(self, obj: dict, urgent: bool = False) -> None:
         obj.setdefault("server_ts", time.perf_counter())
@@ -61,7 +62,7 @@ class Outbound:
             _, _, msg = await self._q.get()
             if isinstance(msg, tuple):
                 turn_id, data = msg
-                if turn_id in self._cancelled:
+                if self.muted or turn_id in self._cancelled:
                     continue  # audio of an interrupted / discarded turn never leaves the server
                 await self._ws.send_bytes(data)
             else:
@@ -223,6 +224,18 @@ class Session:
             self.turns.post("reset")
         elif t == "ping":
             self.out.json({"type": "pong", "client_ts": m.get("client_ts")}, urgent=True)
+
+    async def replace(self) -> None:
+        """Another client connected: only one agent may speak, so this one stops now.
+        Audio is muted at once, the client is told why (it must not reconnect), then closed."""
+        self.out.muted = True
+        self.out.json({"type": "replaced"}, urgent=True)
+        await asyncio.sleep(0.2)  # let the notice reach the old client before the socket closes
+        try:
+            await self.ws.close(code=4000, reason="replaced by a newer session")
+        except Exception:  # already closed
+            pass
+        log.info("session %s replaced by a newer session", self.id)
 
     async def close(self) -> None:
         await self.turns.shutdown()
