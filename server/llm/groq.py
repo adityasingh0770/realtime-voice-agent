@@ -85,7 +85,9 @@ class GroqLLM:
                         continue
                     if r.status_code == 429:
                         retry = parse_retry_after(body, r.headers.get("retry-after"))
-                        b.on_rate_limited(retry, parse_provider_used(body))
+                        # only the per-minute meter maps onto the bucket; a daily (TPD) limit does not
+                        per_minute = "per minute" in body or "ITPM" in body or "TPM" in body
+                        b.on_rate_limited(retry, parse_provider_used(body) if per_minute else None)
                         log.warning("Groq rate limit (retry in %.1fs, ledger %s)", retry or -1,
                                     b.snapshot())
                         raise RateLimited(f"Groq HTTP 429: {body[:200]}", retry)

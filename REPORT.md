@@ -266,6 +266,29 @@ Measured per stage, with direct probes and 18 benchmark turns:
 | TTS first byte | 200–280 | Deepgram **EU**; the US endpoint measured ~320 |
 | **TTFAB, client-measured** | **~0.8–0.86 s text, ~1.0 s with image** | without speculation (see below) |
 
+**Benchmark run with images (9 questions, 40 s apart, `bench-20261211-214755-live.json`).**
+A browser tab was also connected for part of the run, and the account reached Groq's
+**daily** free limit (200,000 tokens/day) during question 7.
+
+| metric (ms) | n | mean | p50 | p90 | min | max |
+|---|---|---|---|---|---|---|
+| TTFAB, client-measured | 6 | 1182 | 1165 | 1524 | 663 | 1602 |
+| endpoint wait | 6 | 367 | 337 | 449 | 309 | 501 |
+| ASR finalize (EU) | 6 | 174 | 165 | 204 | 152 | 223 |
+| VLM first token | 6 | 555 | 486 | 902 | 122 | 931 |
+| TTS first byte (EU) | 6 | 252 | 266 | 286 | 203 | 288 |
+
+- Visual answers: 5 of the 6 answered questions had the image. Four of those were right (red
+  circle, BANANA, triangle, 42) and one was wrong (five squares instead of three). The other
+  answered question had no image, so the model asked to repeat.
+- Speculation hit 2 of 9 times.
+- The last 3 questions got no answer:
+  - Groq refused every request (daily limit reached);
+  - Deepgram refused new speech connections (HTTP 429) while two sessions were open.
+
+  Both are now handled: the budget ignores daily-limit figures, and a refused speech socket is
+  retried with back-off. A daily limit can only be fixed by waiting or by a paid tier.
+
 Visual answers were correct when the image was sent ("The circle in front of you is red",
 "The number on the screen is 42", "The star is green", "It says STOP"). One count was
 wrong ("five" blue squares instead of three).

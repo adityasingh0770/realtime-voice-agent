@@ -103,8 +103,16 @@ class DeepgramTTS:
         self._spare_task: asyncio.Task | None = None
 
     async def _connect(self):
-        return await websockets.connect(self._url, additional_headers=self._headers,
-                                        max_size=None, ping_interval=20)
+        # Deepgram answers HTTP 429 when too many sockets are opened at once (e.g. two
+        # browser tabs plus spare sockets): back off briefly instead of failing the answer.
+        for attempt in range(3):
+            try:
+                return await websockets.connect(self._url, additional_headers=self._headers,
+                                                max_size=None, ping_interval=20)
+            except websockets.exceptions.InvalidStatus as e:
+                if attempt == 2 or getattr(e.response, "status_code", None) != 429:
+                    raise
+                await asyncio.sleep(0.25 * (attempt + 1))
 
     def _spare_ok(self) -> bool:
         if not self._spare:
