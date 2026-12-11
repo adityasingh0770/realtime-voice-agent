@@ -285,7 +285,7 @@ class TurnManager:
         if with_vision is None:
             with_vision = self._wants_vision(text)
         n_img = 0
-        if with_vision:
+        if with_vision and not b.daily_blocked_s():
             n_img = self.s.vision_max_images if self.s.vision_mode == "multi" else 1
         hist = sum(len(m["content"]) for m in self.history if isinstance(m.get("content"), str))
         return b.estimate_turn(n_img, hist + len(text))
@@ -367,7 +367,10 @@ class TurnManager:
             wanted = self._wants_vision(text)
             use_vision = wanted and not text_only
             b = self.llm.budget
-            if use_vision and b.enabled and not speculative:
+            daily_wait = b.daily_blocked_s()
+            if use_vision and daily_wait:
+                use_vision = False  # images are refused for the rest of the daily window
+            elif use_vision and b.enabled and not speculative:
                 est = self._estimate_tokens(text, True)
                 wait = b.seconds_until(est)
                 if 0 < wait <= 0.8:
@@ -384,6 +387,12 @@ class TurnManager:
             content: list[dict] = []
             if ctx:
                 caption = ctx.caption
+            elif wanted and not use_vision and b.daily_blocked_s():
+                mins = max(1, round(b.daily_blocked_s() / 60))
+                caption = ("You cannot see the camera right now: the free daily quota for images "
+                           f"is used up for about {mins} more minute{'s' if mins != 1 else ''}. If "
+                           "the question needs the camera, say exactly that in one short sentence "
+                           "(do not ask the user to repeat). Otherwise just answer it.")
             elif wanted and not use_vision:
                 caption = ("The camera image could not be sent for this turn (rate limit). If the "
                            "answer needs the camera, say in a few words that you need a moment "

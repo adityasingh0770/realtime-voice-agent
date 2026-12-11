@@ -120,3 +120,26 @@ async def test_speculation_skipped_when_budget_is_low(tmp_path):
     await wait_for(lambda: "turn_metrics" in out.types())
     assert llm.requests == [1]                      # one request, with the image
     task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_daily_limit_stops_images_and_says_why(tmp_path):
+    seen = []
+
+    class Spy(MockLLM):
+        async def stream(self, messages):
+            seen.append(messages[-1]["content"][0]["text"])
+            async for c in super().stream(messages):
+                yield c
+
+    llm = Spy(ttft_ms=5, tokens_per_s=2000, budget=TokenBudget(7000))
+    llm.budget.on_daily_limit(600)                  # provider said: daily quota, retry in 10 min
+    tm, out = make_tm(tmp_path, llm=llm)
+    tm.vision = CtxVision()
+    task = asyncio.create_task(tm.loop())
+    await _turn(tm, "What colour is this phone?")
+    await wait_for(lambda: "turn_metrics" in out.types())
+    assert llm.requests == [0]                      # no image request is wasted
+    assert "daily quota" in seen[0] and "10 more minutes" in seen[0]
+    assert "repeat" not in seen[0].split("(do not")[0]
+    task.cancel()

@@ -81,6 +81,7 @@ class TokenBudget:
         self._t = time.perf_counter()
         self.rate_limited = 0  # 429s seen
         self.last_retry_after_s: float | None = None
+        self._daily_blocked_until = 0.0  # daily quota exhausted: no image requests until then
 
     @property
     def enabled(self) -> bool:
@@ -151,6 +152,17 @@ class TokenBudget:
             self._refill()
             self._level = min(self._level, float(self.limit - provider_used))
 
+    def on_daily_limit(self, retry_after_s: float | None) -> None:
+        """Daily (TPD) quota exhausted. Images cost ~1,800 tokens each, so stop sending them
+        until the provider's retry time; text-only answers may still fit."""
+        self.rate_limited += 1
+        wait = retry_after_s if retry_after_s else 600.0
+        self._daily_blocked_until = max(self._daily_blocked_until, time.perf_counter() + wait)
+
+    def daily_blocked_s(self) -> float:
+        return max(0.0, self._daily_blocked_until - time.perf_counter())
+
     def snapshot(self) -> dict:
         return {"limit": self.limit, "available": int(self.available()) if self.enabled else None,
-                "image_tokens": self.image_tokens, "rate_limited": self.rate_limited}
+                "image_tokens": self.image_tokens, "rate_limited": self.rate_limited,
+                "daily_blocked_s": round(self.daily_blocked_s())}
