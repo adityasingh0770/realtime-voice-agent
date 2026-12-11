@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+metrics/
+bench/results/bench-*.json
+.pytest_cache/

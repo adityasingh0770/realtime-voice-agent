@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Realtime Multimodal Voice Agent</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Realtime Multimodal Voice Agent</h1>
+      <span class="sub">webcam + mic in, streamed speech out &middot; target TTFAB &lt; 500 ms</span>
+    </div>
+    <div class="header-right">
+      <span id="providers" class="badge">offline</span>
+      <span id="rtt" class="badge">RTT –</span>
+      <span id="conn" class="badge off">disconnected</span>
+      <button id="startBtn" class="primary">Start</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="left">
+      <div class="video-wrap">
+        <video id="video" autoplay playsinline muted></video>
+        <div id="statePill" class="pill idle">idle</div>
+        <div class="vad"><div id="vadBar"></div></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Visual buffer <span class="muted">(keyframes kept by the filter)</span></div>
+        <div id="keyframes" class="keyframes"></div>
+        <div class="stats-row" id="visionStats">
+          <div><b id="vsIn">0</b><span>frames in</span></div>
+          <div><b id="vsKept">0</b><span>keyframes</span></div>
+          <div><b id="vsSaved">0%</b><span>frames filtered</span></div>
+          <div><b id="vsMs">0</b><span>ms / frame</span></div>
+        </div>
+        <div class="controls">
+          <label>Vision mode
+            <select id="visionMode">
+              <option value="mosaic">mosaic (N frames, 1 image)</option>
+              <option value="multi">multi (N images)</option>
+              <option value="latest">latest (1 image)</option>
+            </select>
+          </label>
+          <label>Camera fps
+            <select id="fps"><option>2</option><option selected>4</option><option>8</option></select>
+          </label>
+          <button id="resetBtn">Clear memory</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="right">
+      <div class="card latency">
+        <div class="card-title">Latency</div>
+        <div class="big">
+          <div><span class="label">last TTFAB</span><b id="lastTtfab">&ndash;</b><span class="unit">ms</span></div>
+          <div><span class="label">p50</span><b id="p50">&ndash;</b></div>
+          <div><span class="label">p95</span><b id="p95">&ndash;</b></div>
+          <div><span class="label">&lt;500 ms</span><b id="under">&ndash;</b></div>
+        </div>
+        <div id="breakdown" class="breakdown"></div>
+        <div class="legend">
+          <span class="lg asr">ASR finalize</span><span class="lg ep">endpoint wait</span>
+          <span class="lg llm">LLM first token</span><span class="lg tts">TTS first byte</span>
+        </div>
+        <div class="bargein">Barge-in: <span id="bargein">no interruptions yet</span></div>
+      </div>
+      <div class="card convo">
+        <div class="card-title">Conversation</div>
+        <div id="log" class="log"></div>
+        <div id="interim" class="interim"></div>
+      </div>
+    </section>
+  </main>
+  <footer>Use headphones for the best barge-in experience (prevents the agent hearing itself).</footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>

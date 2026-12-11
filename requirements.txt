@@ -1,0 +1,10 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+websockets>=14
+httpx>=0.27
+numpy>=1.26
+pillow>=10.4
+onnxruntime>=1.18
+python-dotenv>=1.0
+# Silero VAD model: installed separately with --no-deps (its package would pull in torch,
+# we only need the bundled ONNX file):  pip install --no-deps silero-vad==5.1.2

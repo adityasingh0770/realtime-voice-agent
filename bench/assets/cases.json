@@ -1,0 +1,109 @@
+{
+  "cases": [
+    {
+      "name": "red_circle",
+      "question": "What color is the circle in front of me?",
+      "expect": [
+        "red"
+      ],
+      "scenes": [
+        "red_circle_0.jpg"
+      ],
+      "audio": "red_circle.wav"
+    },
+    {
+      "name": "banana_card",
+      "question": "What word is written on the card?",
+      "expect": [
+        "banana"
+      ],
+      "scenes": [
+        "banana_card_0.jpg"
+      ],
+      "audio": "banana_card.wav"
+    },
+    {
+      "name": "three_squares",
+      "question": "How many blue squares can you see?",
+      "expect": [
+        "three",
+        "3"
+      ],
+      "scenes": [
+        "three_squares_0.jpg"
+      ],
+      "audio": "three_squares.wav"
+    },
+    {
+      "name": "triangle",
+      "question": "What shape am I showing you?",
+      "expect": [
+        "triangle"
+      ],
+      "scenes": [
+        "triangle_0.jpg"
+      ],
+      "audio": "triangle.wav"
+    },
+    {
+      "name": "number_42",
+      "question": "What number is on the screen?",
+      "expect": [
+        "42",
+        "forty-two",
+        "forty two"
+      ],
+      "scenes": [
+        "number_42_0.jpg"
+      ],
+      "audio": "number_42.wav"
+    },
+    {
+      "name": "green_star",
+      "question": "What color is the star?",
+      "expect": [
+        "green"
+      ],
+      "scenes": [
+        "green_star_0.jpg"
+      ],
+      "audio": "green_star.wav"
+    },
+    {
+      "name": "arrow_left",
+      "question": "Which way is the arrow pointing?",
+      "expect": [
+        "left"
+      ],
+      "scenes": [
+        "arrow_left_0.jpg"
+      ],
+      "audio": "arrow_left.wav"
+    },
+    {
+      "name": "stop_sign",
+      "question": "What does the sign say?",
+      "expect": [
+        "stop"
+      ],
+      "scenes": [
+        "stop_sign_0.jpg"
+      ],
+      "audio": "stop_sign.wav"
+    },
+    {
+      "name": "before_cat",
+      "question": "What word did you see on the card before this one?",
+      "expect": [
+        "cat"
+      ],
+      "scenes": [
+        "before_cat_0.jpg",
+        "before_cat_1.jpg"
+      ],
+      "audio": "before_cat.wav"
+    }
+  ],
+  "bargein_audio": "bargein.wav",
+  "bargein_text": "Wait, stop. Thank you, that's enough."
+}

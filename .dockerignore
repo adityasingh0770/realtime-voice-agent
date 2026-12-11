@@ -1,0 +1,6 @@
+.venv
+.git
+metrics
+bench/results
+**/__pycache__
+.env

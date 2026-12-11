@@ -1,0 +1,267 @@
+// Browser client: streams mic (16 kHz PCM) + camera (JPEG) to the server over one WebSocket,
+// plays streamed TTS audio gap-free, and stops playback instantly on an "interrupt" message.
+"use strict";
+
+const AUDIO_IN = 0x01, VIDEO_IN = 0x02, AUDIO_OUT = 0x10;
+const $ = (id) => document.getElementById(id);
+
+let ws = null, ctx = null, stream = null, captureNode = null, videoTimer = null;
+let ttsRate = 24000, retry = 500, pingTimer = null;
+const canvas = document.createElement("canvas");
+
+// ---------------------------------------------------------------- playback
+const play = {
+  sources: new Set(), items: [], nextTime: 0, turn: null, turnStart: 0, playing: false,
+  cancelledUpTo: 0, resumable: null,
+};
+
+function onAudio(buf) {
+  const dv = new DataView(buf);
+  const turn = dv.getUint32(1, true);
+  if (turn <= play.cancelledUpTo) return;           // audio from an interrupted turn
+  const pcm = new Int16Array(buf.slice(9));         // copy: offset 9 is not 2-byte aligned
+  const ab = ctx.createBuffer(1, pcm.length, ttsRate);
+  const ch = ab.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+
+  if (play.turn !== turn) { play.turn = turn; play.nextTime = 0; play.items = []; play.turnStart = ctx.currentTime + 0.015; }
+  schedule(ab, turn);
+}
+
+function schedule(ab, turn) {
+  const now = ctx.currentTime;
+  const start = Math.max(now + 0.015, play.nextTime);   // 15 ms safety margin, then back-to-back
+  const src = ctx.createBufferSource();
+  src.buffer = ab;
+  src.connect(ctx.destination);
+  src.start(start);
+  play.nextTime = start + ab.duration;
+  play.sources.add(src);
+  play.items.push({ ab, start });
+  if (!play.playing) {
+    play.playing = true;
+    send({ type: "playback_started", turn_id: turn });
+    setPill("speaking");
+  }
+  src.onended = () => {
+    play.sources.delete(src);
+    if (play.sources.size === 0 && play.playing) {
+      play.playing = false;
+      send({ type: "playback_ended", turn_id: turn });
+    }
+  };
+}
+
+function stopPlayback(turnId) {
+  const now = ctx.currentTime;
+  const played = play.playing ? Math.max(0, (now - play.turnStart) * 1000) : 0;
+  // keep what was not heard yet: if the "interruption" was only a cough, the server says resume
+  const rest = play.items.filter((it) => it.start + it.ab.duration > now).map((it) => it.ab);
+  play.resumable = rest.length ? { turn: turnId ?? play.turn, bufs: rest } : null;
+  play.items = [];
+  for (const s of play.sources) { s.onended = null; try { s.stop(); } catch (_) {} }
+  play.sources.clear();
+  play.nextTime = 0;
+  play.playing = false;
+  play.cancelledUpTo = Math.max(play.cancelledUpTo, turnId ?? play.turn ?? 0);
+  send({ type: "playback_stopped", turn_id: turnId, played_ms: Math.round(played) });
+  markInterrupted(turnId);
+}
+
+function resumePlayback(turnId) {
+  const r = play.resumable;
+  play.resumable = null;
+  if (!r || r.turn !== turnId) return;
+  play.turn = turnId; play.nextTime = 0; play.turnStart = ctx.currentTime + 0.015;
+  for (const ab of r.bufs) schedule(ab, turnId);
+  const el = document.querySelector(`.msg.agent[data-turn="${turnId}"]`);
+  if (el) { el.classList.remove("cut"); el.firstChild.textContent = el.firstChild.textContent.replace(" …(interrupted)", ""); }
+}
+
+// ---------------------------------------------------------------- transport
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function sendBinary(kind, payload) {
+  if (!ws || ws.readyState !== 1) return false;
+  const b = new Uint8Array(payload.byteLength + 1);
+  b[0] = kind;
+  b.set(new Uint8Array(payload), 1);
+  ws.send(b);
+  return true;
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { retry = 500; $("conn").textContent = "connected"; $("conn").className = "badge on"; };
+  ws.onclose = () => {
+    $("conn").textContent = stream ? "reconnecting…" : "disconnected"; $("conn").className = "badge off";
+    if (stream) setTimeout(connect, (retry = Math.min(retry * 2, 8000)));   // keep capturing, retry
+  };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== "string") {
+      if (new Uint8Array(ev.data, 0, 1)[0] === AUDIO_OUT) onAudio(ev.data);
+      return;
+    }
+    handle(JSON.parse(ev.data));
+  };
+}
+
+// ---------------------------------------------------------------- server messages
+const turns = [];   // turn_metrics records for this session
+let agentEl = null;
+
+function handle(m) {
+  switch (m.type) {
+    case "hello":
+      ttsRate = m.config.tts_sample_rate;
+      $("providers").textContent = `${m.config.providers} · ${m.llm_model}`;
+      $("providers").className = "badge on";
+      $("visionMode").value = m.config.vision_mode;
+      break;
+    case "state": setPill(m.state); break;
+    case "vad": $("vadBar").style.width = `${Math.round(m.p * 100)}%`;
+      $("vadBar").style.background = m.speech ? "var(--warn)" : "var(--ok)"; break;
+    case "transcript": $("interim").textContent = m.text; break;
+    case "user_turn":
+      $("interim").textContent = "";
+      addMsg("user", m.text);
+      agentEl = addMsg("agent", "");
+      agentEl.dataset.turn = m.turn_id;
+      break;
+    case "assistant_delta":
+      if (agentEl && agentEl.dataset.turn == m.turn_id) agentEl.firstChild.textContent += m.delta;
+      scrollLog();
+      break;
+    case "interrupt": stopPlayback(m.turn_id); break;
+    case "resume": resumePlayback(m.turn_id); break;
+    case "turn_continued": {   // we ended the user's turn too early: drop that exchange, it gets re-sent merged
+      const a = document.querySelector(`.msg.agent[data-turn="${m.turn_id}"]`);
+      if (a) { const u = a.previousElementSibling; if (u && u.classList.contains("user")) u.remove(); a.remove(); }
+      play.resumable = null;
+      break;
+    }
+    case "pong": $("rtt").textContent = `RTT ${Math.round(performance.now() - m.client_ts)} ms`; break;
+    case "turn_metrics": onTurnMetrics(m); break;
+    case "bargein_metrics":
+      $("bargein").innerHTML = `detect <b>${m.detect_ms} ms</b> · server cancel <b>${m.server_cancel_ms} ms</b>` +
+        ` · client stopped <b>${m.client_stop_ms} ms</b> after detection`;
+      break;
+    case "keyframe": addKeyframe(m); break;
+    case "vision_stats":
+      $("vsIn").textContent = m.frames_in;
+      $("vsKept").textContent = m.keyframes;
+      $("vsSaved").textContent = `${(100 * (1 - m.keep_ratio)).toFixed(1)}%`;
+      $("vsMs").textContent = m.avg_feature_ms.toFixed(2);
+      break;
+    case "error": addMsg("agent", `⚠ ${m.message}`); break;
+  }
+}
+
+function onTurnMetrics(m) {
+  turns.push(m);
+  if (m.ttfab_ms != null) $("lastTtfab").textContent = Math.round(m.ttfab_ms);
+  const vals = turns.map((t) => t.ttfab_ms).filter((v) => v != null).sort((a, b) => a - b);
+  const q = (p) => vals[Math.min(vals.length - 1, Math.floor(p * (vals.length - 1) + 0.5))];
+  if (vals.length) {
+    $("p50").textContent = Math.round(q(0.5));
+    $("p95").textContent = Math.round(q(0.95));
+    $("under").textContent = `${Math.round(100 * vals.filter((v) => v < 500).length / vals.length)}%`;
+  }
+  // breakdown bar: where the time between end-of-speech and first audio went
+  const total = Math.max(1, m.ttfab_ms || 1);
+  const head = m.llm_start_vs_speech_end_ms;  // negative when the LLM started speculatively
+  const segs = [
+    ["ep", Math.max(0, (m.endpoint_wait_ms || 0) - (m.asr_finalize_ms || 0)), "endpoint"],
+    ["asr", m.asr_finalize_ms || 0, "asr"],
+    ["llm", m.llm_ttft_ms || 0, "llm"],
+    ["tts", m.tts_ttfb_ms || 0, "tts"],
+  ];
+  const sum = segs.reduce((a, s) => a + s[1], 0) || 1;
+  $("breakdown").innerHTML = segs.filter((s) => s[1] > 0).map(([k, v, l]) =>
+    `<div class="seg-${k}" style="width:${(100 * v / sum).toFixed(1)}%" title="${l}: ${v} ms">${Math.round(v)}</div>`).join("");
+  const meta = document.querySelector(`.msg.agent[data-turn="${m.turn_id}"] .meta`);
+  if (meta) meta.textContent = `TTFAB ${m.ttfab_ms} ms · LLM ${m.llm_ttft_ms} ms · TTS ${m.tts_ttfb_ms} ms` +
+    `${m.speculative_hit ? " · speculative ✓" : ""}${head != null && head < 0 ? ` (LLM started ${-Math.round(head)} ms before end of speech)` : ""}` +
+    ` · ${m.images} img${m.prompt_tokens ? ` · ${m.prompt_tokens} prompt tok` : ""}`;
+  void total;
+}
+
+function markInterrupted(turnId) {
+  const el = document.querySelector(`.msg.agent[data-turn="${turnId}"]`);
+  if (el) { el.classList.add("cut"); el.firstChild.textContent += " …(interrupted)"; }
+}
+
+// ---------------------------------------------------------------- UI helpers
+function setPill(state) { const p = $("statePill"); p.textContent = state.replace("_", " "); p.className = `pill ${state}`; }
+function scrollLog() { $("log").scrollTop = $("log").scrollHeight; }
+function addMsg(who, text) {
+  const el = document.createElement("div");
+  el.className = `msg ${who}`;
+  el.appendChild(document.createTextNode(text));
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  el.appendChild(meta);
+  $("log").appendChild(el);
+  scrollLog();
+  return el;
+}
+function addKeyframe(k) {
+  const d = document.createElement("div");
+  d.className = "kf";
+  d.innerHTML = `<img src="data:image/jpeg;base64,${k.thumb}"/>#${k.id} ${k.reason}`;
+  const box = $("keyframes");
+  box.prepend(d);
+  while (box.children.length > 8) box.lastChild.remove();
+}
+
+// ---------------------------------------------------------------- capture
+async function start() {
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    video: { width: { ideal: 640 }, height: { ideal: 480 } },
+  });
+  $("video").srcObject = stream;
+  ctx = new AudioContext({ latencyHint: "interactive" });
+  await ctx.audioWorklet.addModule("/static/capture-worklet.js");
+  const src = ctx.createMediaStreamSource(stream);
+  captureNode = new AudioWorkletNode(ctx, "capture-processor");
+  captureNode.port.onmessage = (e) => sendBinary(AUDIO_IN, e.data);
+  src.connect(captureNode);   // not connected to destination: we never play the mic back
+  connect();
+  startVideo();
+  pingTimer = setInterval(() => send({ type: "ping", client_ts: performance.now() }), 2000);
+  $("startBtn").textContent = "Stop";
+  setPill("listening");
+}
+
+function startVideo() {
+  clearInterval(videoTimer);
+  const fps = Number($("fps").value);
+  const video = $("video");
+  videoTimer = setInterval(() => {
+    if (!ws || ws.readyState !== 1 || !video.videoWidth) return;
+    if (ws.bufferedAmount > 256 * 1024) return;   // client-side backpressure: skip frames, never audio
+    const w = 640, h = Math.round(640 * video.videoHeight / video.videoWidth);
+    canvas.width = w; canvas.height = h;
+    canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+    canvas.toBlob((b) => b && b.arrayBuffer().then((buf) => sendBinary(VIDEO_IN, buf)), "image/jpeg", 0.7);
+  }, 1000 / fps);
+}
+
+function stop() {
+  clearInterval(videoTimer);
+  clearInterval(pingTimer);
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (ctx) ctx.close();
+  const w = ws;
+  stream = ctx = ws = null;
+  if (w && w.readyState <= 1) w.close();
+  $("startBtn").textContent = "Start";
+  setPill("idle");
+}
+
+$("startBtn").onclick = () => (stream ? stop() : start().catch((e) => alert(`Could not start: ${e.message}`)));
+$("visionMode").onchange = (e) => send({ type: "set", vision_mode: e.target.value });
+$("fps").onchange = () => stream && startVideo();
+$("resetBtn").onclick = () => { send({ type: "reset" }); $("log").innerHTML = ""; };

@@ -1,0 +1,94 @@
+{
+  "events": 11,
+  "frames": 390,
+  "results": [
+    {
+      "strategy": "send every frame",
+      "kept": 390,
+      "keep_ratio": 1.0,
+      "kept_per_min": 300.0,
+      "event_recall": 1.0,
+      "redundant": 379,
+      "blurry_kept": 12,
+      "image_tokens_per_min": 614400,
+      "cpu_ms_per_frame": 0.0
+    },
+    {
+      "strategy": "uniform 1 fps",
+      "kept": 78,
+      "keep_ratio": 0.2,
+      "kept_per_min": 60.0,
+      "event_recall": 1.0,
+      "redundant": 67,
+      "blurry_kept": 2,
+      "image_tokens_per_min": 122880,
+      "cpu_ms_per_frame": 0.0
+    },
+    {
+      "strategy": "uniform 0.5 fps",
+      "kept": 39,
+      "keep_ratio": 0.1,
+      "kept_per_min": 30.0,
+      "event_recall": 1.0,
+      "redundant": 28,
+      "blurry_kept": 2,
+      "image_tokens_per_min": 61440,
+      "cpu_ms_per_frame": 0.0
+    },
+    {
+      "strategy": "naive frame-diff > 0.005",
+      "kept": 69,
+      "keep_ratio": 0.177,
+      "kept_per_min": 53.1,
+      "event_recall": 1.0,
+      "redundant": 58,
+      "blurry_kept": 12,
+      "image_tokens_per_min": 108701,
+      "cpu_ms_per_frame": 0.666
+    },
+    {
+      "strategy": "naive frame-diff > 0.01",
+      "kept": 40,
+      "keep_ratio": 0.103,
+      "kept_per_min": 30.8,
+      "event_recall": 0.727,
+      "redundant": 30,
+      "blurry_kept": 12,
+      "image_tokens_per_min": 63015,
+      "cpu_ms_per_frame": 0.666
+    },
+    {
+      "strategy": "naive frame-diff > 0.02",
+      "kept": 20,
+      "keep_ratio": 0.051,
+      "kept_per_min": 15.4,
+      "event_recall": 0.545,
+      "redundant": 12,
+      "blurry_kept": 12,
+      "image_tokens_per_min": 31507,
+      "cpu_ms_per_frame": 0.666
+    },
+    {
+      "strategy": "ours (keyframe selector)",
+      "kept": 13,
+      "keep_ratio": 0.033,
+      "kept_per_min": 10.0,
+      "event_recall": 1.0,
+      "redundant": 2,
+      "blurry_kept": 1,
+      "image_tokens_per_min": 20480,
+      "cpu_ms_per_frame": 0.666
+    }
+  ],
+  "reasons": {
+    "first": 1,
+    "scene_change": 9,
+    "settle_timeout": 1,
+    "refresh": 2
+  },
+  "per_turn_tokens": {
+    "naive: every frame of a 3 s utterance": 30720,
+    "multi: 2 selected keyframes": 4096,
+    "mosaic: 2 keyframes tiled into 1 image": 2048
+  }
+}
