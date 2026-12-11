@@ -5,7 +5,7 @@ import asyncio
 from typing import AsyncIterator
 
 from .budget import RateLimited, TokenBudget
-from .groq import LLMChunk
+from .chat import LLMChunk
 
 
 class MockLLM:

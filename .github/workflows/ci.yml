@@ -11,3 +11,22 @@ jobs:
       - run: pytest -q
       - run: python -m bench.bench_vision
       - run: python -m bench.bench_vad
+
+  docker:
+    # builds the image and checks that the server inside it starts and answers (mock providers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t voice-agent .
+      - run: docker run -d --name agent -p 8000:8000 -e PROVIDERS=mock voice-agent
+      - name: health check
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs agent; exit 1
+      - name: end-to-end turn over the WebSocket
+        run: docker exec agent python -m bench.run_bench --url ws://127.0.0.1:8000/ws --runs 1 --bargein --gap 0.3
+      - if: always()
+        run: docker logs agent | tail -40

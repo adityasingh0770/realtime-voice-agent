@@ -19,13 +19,15 @@ import time
 from typing import Awaitable, Callable
 
 from ..llm.budget import RateLimited
-from ..llm.groq import LLMChunk
+from ..llm.chat import ProviderError
+from ..llm.chat import LLMChunk
 from ..tts.base import ChunkDone
 from .chunker import SentenceChunker
 
 log = logging.getLogger("response")
 
 RATE_LIMIT_NOTICE = "Sorry, I'm being rate limited for a moment. Please ask me again in a few seconds."
+PROVIDER_ERROR_NOTICE = "Sorry, I can't reach my language model right now. Please check the API key or credit."
 
 
 class ResponseRun:
@@ -55,6 +57,7 @@ class ResponseRun:
         self.usage: dict | None = None
         self.vision = None  # VisualContext used for this run
         self.degraded: str | None = None  # "text_only" | "notice" when rate limits forced a fallback
+        self.model_used: str | None = None  # model that produced the first text of this run
         self.vision_used = False
         self._held: list[bytes] = []
         self._seq = 0
@@ -144,7 +147,10 @@ class ResponseRun:
             raise
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"
-            log.exception("response run %s failed", self.id)
+            if isinstance(e, (RateLimited, ProviderError)) and not self.committed:
+                log.info("speculative run %s dropped: %s", self.id, str(e)[:120])  # expected, no traceback
+            else:
+                log.exception("response run %s failed", self.id)
             if self._tts is not None:
                 await self._tts.cancel()
             if self._producer:
@@ -158,8 +164,17 @@ class ResponseRun:
         produced = False
         try:
             async for c in self._llm.stream(messages):
+                if not produced and c.text:
+                    self.model_used = getattr(self._llm, "last_model", None) or getattr(self._llm, "model", None)
                 produced = produced or bool(c.text)
                 yield c
+            return
+        except ProviderError as e:  # bad key / no credit: waiting will not help, say so once
+            if produced or not self.committed:
+                raise
+            log.error("run %s: %s", self.id, e)
+            self.degraded = "notice"
+            yield LLMChunk(PROVIDER_ERROR_NOTICE)
             return
         except RateLimited as e:
             if produced or not self.committed:

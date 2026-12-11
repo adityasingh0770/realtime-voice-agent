@@ -296,8 +296,9 @@ class TurnManager:
                 and u.spec_attempts < self.s.spec_max_attempts:  # cap wasted calls (rate limits)
             b = self.llm.budget
             est = self._estimate_tokens(u.text())
-            # speculate only if a miss would still leave enough for the real answer
-            if b.enabled and not b.can_afford(est, reserve=est):
+            # speculate only if a miss would still leave enough for the real answer; never while
+            # the daily quota is exhausted (every wasted request pushes the recovery further out)
+            if b.daily_blocked_s() > 0 or (b.enabled and not b.can_afford(est, reserve=est)):
                 if not u.spec_skipped_budget:
                     u.spec_skipped_budget = True
                     log.info("speculation skipped: token budget low (%s)", b.snapshot())
@@ -457,6 +458,7 @@ class TurnManager:
         tm.t_llm_done = t.get("llm_done")
         tm.response, tm.error, tm.interrupted = run.text, run.error, interrupted
         tm.vision_used, tm.degraded = run.vision_used, run.degraded
+        tm.llm_model = getattr(run, "model_used", None)
         self.last_used_vision = run.vision_used
         if run.vision:
             tm.images = len(run.vision.images)

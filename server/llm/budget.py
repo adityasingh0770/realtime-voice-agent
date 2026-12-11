@@ -16,7 +16,9 @@ from __future__ import annotations
 import re
 import time
 
-_RETRY_RE = re.compile(r"try again in ([0-9.]+)\s*(ms|s)", re.I)
+_RETRY_RE = re.compile(r"try again in\s+((?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)\s*)+)", re.I)
+_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", re.I)
+_UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
 _USED_RE = re.compile(r"Used (\d+)")
 
 
@@ -35,8 +37,8 @@ def parse_retry_after(body: str, header: str | None = None) -> float | None:
     m = _RETRY_RE.search(body or "")
     if not m:
         return None
-    v = float(m.group(1))
-    return v / 1000 if m.group(2).lower() == "ms" else v
+    # "9.5s", "450ms", "1m30s", "2h3m4.5s" (Groq writes longer waits in minutes/hours)
+    return sum(float(v) * _UNIT_S[u.lower()] for v, u in _PART_RE.findall(m.group(1)))
 
 
 def parse_provider_used(body: str) -> int | None:

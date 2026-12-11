@@ -28,11 +28,9 @@ def build_providers(s: Settings):
     """Returns (llm, tts, asr_factory). LLM/TTS are shared (warm connections); ASR is per session."""
     if s.providers == "live":
         from .asr.deepgram import DeepgramASR
-        from .llm.groq import GroqLLM
         from .tts.deepgram import DeepgramTTS
 
-        llm = GroqLLM(s.groq_api_key, s.groq_model, s.llm_max_tokens, s.llm_temperature,
-                      s.groq_reasoning_effort, budget=TokenBudget(s.llm_input_tpm, s.image_tokens))
+        llm = build_llm(s)
         tts = DeepgramTTS(s.deepgram_api_key, s.deepgram_tts_model, s.tts_sample_rate,
                           host=s.deepgram_host)
         return llm, tts, lambda: DeepgramASR(s.deepgram_api_key, s.deepgram_stt_model,
@@ -46,12 +44,36 @@ def build_providers(s: Settings):
             MockTTS(s.tts_sample_rate), MockASR)
 
 
+def build_llm(s: Settings):
+    """One provider, or Groq first with OpenAI taking over whenever Groq is rate limited."""
+    from .llm.fallback import FallbackLLM
+    from .llm.groq import GroqLLM
+    from .llm.openai import OpenAILLM
+
+    def groq():
+        return GroqLLM(s.groq_api_key, s.groq_model, s.llm_max_tokens, s.llm_temperature,
+                       s.groq_reasoning_effort, budget=TokenBudget(s.llm_input_tpm, s.image_tokens))
+
+    def openai():
+        return OpenAILLM(s.openai_api_key, s.openai_model, s.llm_max_tokens, s.llm_temperature,
+                         s.openai_reasoning_effort, budget=TokenBudget(s.openai_input_tpm, 300))
+
+    names = [n for n in s.llm_provider.split("+") if n]
+    made = {"groq": groq, "openai": openai}
+    unknown = [n for n in names if n not in made]
+    if unknown or not names:
+        raise ValueError(f"LLM_PROVIDER must be groq, openai or groq+openai (got {s.llm_provider!r})")
+    llms = [made[n]() for n in names]
+    return llms[0] if len(llms) == 1 else FallbackLLM(llms[0], llms[1])
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = load_settings()
     app.state.settings = s
     app.state.providers = build_providers(s)
-    log.info("providers=%s llm=%s vision_mode=%s", s.providers, s.groq_model, s.vision_mode)
+    log.info("providers=%s llm=%s vision_mode=%s", s.providers,
+             getattr(app.state.providers[0], "model", "?"), s.vision_mode)
     yield
     llm, tts, _ = app.state.providers
     await llm.aclose()
@@ -70,7 +92,7 @@ async def index():
 @app.get("/api/health")
 async def health():
     s: Settings = app.state.settings
-    return {"ok": True, "providers": s.providers, "model": s.groq_model}
+    return {"ok": True, "providers": s.providers, "model": getattr(app.state.providers[0], "model", "?")}
 
 
 @app.get("/api/metrics/summary")

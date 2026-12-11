@@ -28,10 +28,15 @@ def _env(name: str, default, cast=str):
 class Settings:
     # --- providers -------------------------------------------------------
     providers: str  # "live" | "mock"
+    llm_provider: str  # "groq" | "openai" | "groq+openai" (Groq first, OpenAI when Groq is limited)
     groq_api_key: str
+    openai_api_key: str
     deepgram_api_key: str
     groq_model: str
     groq_reasoning_effort: str  # "none" disables Qwen3 thinking; "" to omit the field
+    openai_model: str
+    openai_reasoning_effort: str  # only for reasoning models ("minimal"/"none"); "" omits it
+    openai_input_tpm: int  # 0 = no client-side budget (paid tiers have large limits)
     llm_max_tokens: int
     llm_temperature: float
     deepgram_stt_model: str
@@ -77,24 +82,35 @@ class Settings:
     def public(self) -> dict:
         d = asdict(self)
         d.pop("groq_api_key")
+        d.pop("openai_api_key")
         d.pop("deepgram_api_key")
         return d
 
 
 def load_settings() -> Settings:
     groq_key = _env("GROQ_API_KEY", "")
+    openai_key = _env("OPENAI_API_KEY", "")
     dg_key = _env("DEEPGRAM_API_KEY", "")
+    llm_provider = _env("LLM_PROVIDER", "auto").lower()
+    if llm_provider == "auto":  # use every LLM key present; Groq first (fastest first token)
+        llm_provider = "+".join(n for n, k in (("groq", groq_key), ("openai", openai_key)) if k) or "groq"
     providers = _env("PROVIDERS", "auto").lower()
     if providers == "auto":
-        providers = "live" if (groq_key and dg_key) else "mock"
+        providers = "live" if ((groq_key or openai_key) and dg_key) else "mock"
         if providers == "mock":
-            log.warning("GROQ_API_KEY / DEEPGRAM_API_KEY missing: running with MOCK providers")
+            log.warning("an LLM key (GROQ_API_KEY / OPENAI_API_KEY) or DEEPGRAM_API_KEY is missing: "
+                        "running with MOCK providers")
     return Settings(
         providers=providers,
+        llm_provider=llm_provider,
         groq_api_key=groq_key,
+        openai_api_key=openai_key,
         deepgram_api_key=dg_key,
         groq_model=_env("GROQ_MODEL", "qwen/qwen3.8-27b"),
         groq_reasoning_effort=_env("GROQ_REASONING_EFFORT", "none"),
+        openai_model=_env("OPENAI_MODEL", "gpt-4.1-mini"),
+        openai_reasoning_effort=_env("OPENAI_REASONING_EFFORT", ""),
+        openai_input_tpm=_env("OPENAI_INPUT_TPM", 0, int),
         llm_max_tokens=_env("LLM_MAX_TOKENS", 150, int),
         llm_temperature=_env("LLM_TEMPERATURE", 0.4, float),
         deepgram_stt_model=_env("DEEPGRAM_STT_MODEL", "nova-3"),
@@ -102,7 +118,9 @@ def load_settings() -> Settings:
         tts_sample_rate=_env("TTS_SAMPLE_RATE", 24000, int),
         deepgram_host=_env("DEEPGRAM_HOST", "api.deepgram.com"),
         # Groq free tier: 7,000 input tokens / min for qwen3.8-27b. Mock mode is unlimited.
-        llm_input_tpm=_env("LLM_INPUT_TPM", 7000 if providers == "live" else 0, int),
+        # (a .env written for live use must not throttle mock benchmarks: MOCK_INPUT_TPM emulates it)
+        llm_input_tpm=(_env("LLM_INPUT_TPM", 7000, int) if providers == "live"
+                       else _env("MOCK_INPUT_TPM", 0, int)),
         image_tokens=_env("IMAGE_TOKENS", 1816, int),
         vision_gate=_env("VISION_GATE", "auto").lower(),
         vad_backend=_env("VAD_BACKEND", "silero"),

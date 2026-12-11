@@ -48,6 +48,7 @@ class TurnMetrics:
     image_tiles: int = 0
     vision_used: bool = False
     degraded: str | None = None  # "text_only" / "notice": rate limits forced a fallback
+    llm_model: str | None = None  # which model answered (matters when a fallback provider is set)
     image_bytes: int = 0
     vision_build_ms: float = 0.0
     camera_frames_in_utterance: int = 0
@@ -78,6 +79,7 @@ class TurnMetrics:
             "image_tiles": self.image_tiles,
             "vision_used": self.vision_used,
             "degraded": self.degraded,
+            "llm_model": self.llm_model,
             "image_bytes": self.image_bytes,
             "camera_frames_in_utterance": self.camera_frames_in_utterance,
             "prompt_tokens": self.prompt_tokens,
