@@ -3,121 +3,63 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Realtime Multimodal Voice Agent</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230F9D8F'/%3E%3Cpath d='M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/style.css" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Voice Agent — Live Conversation</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230071ec'/%3E%3Cpath d='M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/apple-style.css?v=1" />
+  <link rel="stylesheet" href="/static/style.css?v=apple-vision-1" />
 </head>
 <body>
+  <a class="skip-link" href="#conversation">Skip to Conversation</a>
   <header class="topbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">
-        <svg viewBox="0 0 32 32"><path d="M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4"/></svg>
-      </span>
-      <div>
-        <div class="brand-name">Voice Agent</div>
-        <div class="brand-sub">Sees, listens and answers in real time</div>
-      </div>
-    </div>
-    <div class="chips">
-      <span id="conn" class="badge off">disconnected</span>
-      <span id="providers" class="badge">offline</span>
-      <span id="rtt" class="badge">RTT –</span>
-    </div>
+    <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4"/></svg></span><span class="brand-name">Voice Agent<span class="brand-divider"></span><span class="brand-sub">Live conversation</span></span></div>
+    <button class="toolbar-button" id="detailsToggle" aria-expanded="false" aria-controls="sessionDetails" aria-label="Show session details"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6"/></svg><span>Session Details</span></button>
   </header>
-
-  <main class="layout">
-    <section class="stage-col">
-      <div class="stage" id="stage">
-        <video id="video" autoplay playsinline muted></video>
-
-        <div class="stage-top">
-          <div id="statePill" class="pill idle">idle</div>
-          <div class="timer" id="timer" hidden><span class="rec-dot"></span><span id="timerText">00:00</span></div>
-        </div>
-
-        <figure class="bubble" id="seeBubble" hidden>
-          <img id="seeImg" alt="Latest keyframe the agent can see" />
-          <figcaption>agent's view</figcaption>
-        </figure>
-
-        <div class="welcome" id="welcome">
-          <div class="welcome-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M15 10l4.55-2.28A1 1 0 0 1 21 8.62v6.76a1 1 0 0 1-1.45.9L15 14M5 18h8a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2z"/></svg>
+  <main class="page">
+    <div class="page-heading">
+      <div><p class="eyebrow">A LITTLE MORE HUMAN</p><h1>See it. Ask it.</h1><p class="page-description">A conversation about the world in front of you.</p></div>
+      <div class="session-status"><span class="status-dot" aria-hidden="true"></span><span id="conn" class="badge off">Ready when you are</span></div>
+    </div>
+    <div class="layout">
+      <section class="stage-col" aria-label="Camera and conversation controls">
+        <div class="section-heading"><h2><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="3"/><path d="m15 10 6-3v10l-6-3"/></svg>Your Camera</h2><span class="hint">Your point of view</span></div>
+        <div class="stage" id="stage">
+          <video id="video" autoplay playsinline muted aria-label="Live camera preview"></video>
+          <div class="stage-top"><div id="statePill" class="pill idle" role="status">Ready</div><div class="timer" id="timer" hidden aria-label="Session duration"><span class="rec-dot" aria-hidden="true"></span><span id="timerText">00:00</span></div></div>
+          <div class="welcome" id="welcome">
+            <div class="welcome-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><rect x="7" y="13" width="23" height="22" rx="6"/><path d="m30 20 10-5v18l-10-5"/></svg></div>
+            <h2>Bring your world<br/>into the conversation.</h2>
+            <p>Show a hand, hold something up, or simply say hello.<br class="desktop-break"/> Your assistant will take it from there.</p>
+            <span class="camera-off-label"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="7" width="8" height="6" rx="2"/><path d="M6 7V5a2 2 0 0 1 4 0v2"/></svg>Camera and microphone are off</span>
           </div>
-          <h2>Talk to an agent that can see you</h2>
-          <p>Ask anything, hold something up to the camera, or interrupt it mid-sentence.
-            It answers out loud as soon as you stop talking.</p>
+          <figure class="bubble" id="seeBubble" hidden><img id="seeImg" alt="Actual camera frame used for the answer"/><figcaption>Frame used for answer</figcaption></figure>
         </div>
-
         <div class="dock">
-          <div class="level" title="Microphone level"><div id="vadBar"></div></div>
-          <button id="startBtn" class="rec" aria-label="Start conversation">
-            <span class="rec-icon" aria-hidden="true"></span><span class="rec-label">Start</span>
-          </button>
-          <button id="resetBtn" class="ghost" title="Forget the conversation so far">Clear memory</button>
+          <div class="mic-level"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 10v2a6 6 0 0 0 12 0v-2M12 18v3M9 21h6"/></svg><div class="level" role="meter" aria-label="Voice activity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="vadBar"></div></div></div>
+          <button id="startBtn" class="rec" aria-label="Start conversation"><span class="rec-icon" aria-hidden="true"></span><span class="rec-label">Start Conversation</span></button>
+          <button id="resetBtn" class="ghost" aria-label="Start fresh and clear memory" title="Clear memory and stop the current answer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg><span>Start Fresh</span></button>
         </div>
-      </div>
-
+        <p id="visionNotice" class="vision-notice" role="status">Start a conversation to share your camera and microphone.</p>
+      </section>
+      <aside class="convo" id="conversation" aria-labelledby="conversationTitle">
+        <div class="convo-heading"><div class="section-heading"><h2 id="conversationTitle">Conversation</h2><span class="hint">One voice. All yours.</span></div></div>
+        <div id="log" class="log" role="log" aria-label="Conversation transcript" aria-live="polite" aria-relevant="additions text">
+          <div class="log-empty" id="logEmpty"><span class="conversation-icon" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M30 26a12 12 0 0 0 3-8c0-7-6-12-13-12S7 11 7 18c0 3 1 6 3 8l-1 7 8-3c5 1 9 0 13-4Z"/><path d="M14 18h12M14 23h7"/></svg></span><h3>Good conversations<br/>start with a question.</h3><p>Try asking something about what you see.</p><ul><li>“How many fingers am I holding up?”</li><li>“What colour is my shirt?”</li><li>“What am I showing you?”</li></ul></div>
+        </div>
+        <div class="interim-wrap"><span class="listening-dot" aria-hidden="true"></span><div id="interim" class="interim" role="status"></div></div>
+      </aside>
+    </div>
+    <details class="session-details" id="sessionDetails">
+      <summary>Session Details<span>Performance, visual memory, and camera settings</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg></summary>
+      <div class="session-meta"><span id="providers" class="badge">Not connected</span><span id="rtt" class="badge">RTT –</span></div>
       <div class="insights">
-        <div class="card latency">
-          <div class="card-head"><h3>Latency</h3><span class="hint">end of speech → first audio</span></div>
-          <div class="hero-metric"><b id="lastTtfab">&ndash;</b><span>ms, last answer</span></div>
-          <div class="mini">
-            <div><b id="p50">&ndash;</b><span>p50</span></div>
-            <div><b id="p95">&ndash;</b><span>p95</span></div>
-            <div><b id="under">&ndash;</b><span>under 500 ms</span></div>
-          </div>
-          <div id="breakdown" class="breakdown"></div>
-          <div class="legend">
-            <span class="lg ep">endpoint</span><span class="lg asr">ASR</span>
-            <span class="lg llm">LLM</span><span class="lg tts">TTS</span>
-          </div>
-          <div class="bargein"><span class="dot-coral"></span>Barge-in: <span id="bargein">no interruptions yet</span></div>
-        </div>
-
-        <div class="card vision">
-          <div class="card-head"><h3>Visual memory</h3><span class="hint">keyframes kept by the filter</span></div>
-          <div id="keyframes" class="keyframes"><div class="kf-empty">Keyframes appear here once the camera is on.</div></div>
-          <div class="mini four">
-            <div><b id="vsIn">0</b><span>frames in</span></div>
-            <div><b id="vsKept">0</b><span>kept</span></div>
-            <div><b id="vsSaved">0%</b><span>filtered</span></div>
-            <div><b id="vsMs">0</b><span>ms / frame</span></div>
-          </div>
-        </div>
-
-        <div class="card settings">
-          <div class="card-head"><h3>Settings</h3></div>
-          <label>How images are sent
-            <select id="visionMode">
-              <option value="mosaic">Mosaic: frames in one image</option>
-              <option value="multi">Multi: one image per frame</option>
-              <option value="latest">Latest frame only</option>
-            </select>
-          </label>
-          <label>Camera frames per second
-            <select id="fps"><option>2</option><option selected>4</option><option>8</option></select>
-          </label>
-          <p class="tip"><span aria-hidden="true">🎧</span> Use headphones, so the agent never hears its own voice.</p>
-        </div>
+        <section class="card latency" aria-labelledby="latencyTitle"><div class="card-head"><h3 id="latencyTitle">Response Time</h3><span class="hint">Speech end → first audio</span></div><div class="hero-metric"><b id="lastTtfab">&ndash;</b><span>ms, last answer</span></div><div class="mini"><div><b id="p50">&ndash;</b><span>Median</span></div><div><b id="p95">&ndash;</b><span>95th percentile</span></div><div><b id="under">&ndash;</b><span>Under 500 ms</span></div></div><div id="breakdown" class="breakdown"></div><div class="legend"><span>Endpoint</span><span>Speech</span><span>Reasoning</span><span>Voice</span></div><div class="bargein">Interruption: <span id="bargein">Not measured yet</span></div></section>
+        <section class="card vision" aria-labelledby="memoryTitle"><div class="card-head"><h3 id="memoryTitle">Visual Memory</h3><span class="hint">Selected moments</span></div><div id="keyframes" class="keyframes"><div class="kf-empty">Camera moments appear here when you start.</div></div><div class="mini four"><div><b id="vsIn">0</b><span>Received</span></div><div><b id="vsKept">0</b><span>Kept</span></div><div><b id="vsSaved">0%</b><span>Filtered</span></div><div><b id="vsMs">0</b><span>ms / frame</span></div></div></section>
+        <section class="card settings" aria-labelledby="settingsTitle"><div class="card-head"><h3 id="settingsTitle">Camera Settings</h3></div><label for="visionMode">Visual history<select id="visionMode"><option value="mosaic">Combined frames</option><option value="multi">Separate frames</option><option value="latest">Latest frame only</option></select></label><label for="fps">Camera frames per second<select id="fps"><option>2</option><option selected>4</option><option>8</option></select></label><p class="tip">Current-view questions use a fresh frame. Headphones help keep background sound out of your conversation.</p></section>
       </div>
-    </section>
-
-    <aside class="card convo">
-      <div class="card-head"><h3>Conversation</h3><span class="hint">live transcript</span></div>
-      <div id="log" class="log">
-        <div class="log-empty" id="logEmpty">
-          <p>Your conversation shows up here. Try:</p>
-          <ul>
-            <li>“What am I holding?”</li>
-            <li>“What colour is my shirt?”</li>
-            <li>“Explain that more simply.”</li>
-          </ul>
-        </div>
-      </div>
-      <div id="interim" class="interim"></div>
-    </aside>
+    </details>
+    <footer>Made for a natural back-and-forth.<span> You can interrupt at any time.</span></footer>
   </main>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=apple-vision-1"></script>
 </body>
 </html>

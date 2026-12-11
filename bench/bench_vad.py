@@ -16,6 +16,7 @@ for Silero VAD (ONNX) and the energy-based baseline, through the same
 from __future__ import annotations
 
 import json
+from .evidence import provenance
 import time
 from pathlib import Path
 
@@ -115,6 +116,7 @@ def evaluate(make_vad, audio, labels, spans):
 
 
 def main():
+    evidence = provenance()
     utts = [load_wav(p).astype(np.float32) / 32768 for p in sorted(ASSETS.glob("*.wav"))]
     if not utts:
         raise SystemExit("run `python -m bench.make_assets` first")
@@ -140,6 +142,7 @@ def main():
         for bname in backends:
             rs = [r for r in results if r["condition"] == cname and r["vad"] == bname]
             det = [tuple(map(int, r["utterances_detected"].split("/"))) for r in rs]
+            onsets = [r["onset_detect_ms_median"] for r in rs if r["onset_detect_ms_median"] is not None]
             rows.append({
                 "condition": cname, "vad": bname,
                 "precision": round(np.mean([r["precision"] for r in rs]), 3),
@@ -148,8 +151,7 @@ def main():
                 "detected": f"{sum(d[0] for d in det)}/{sum(d[1] for d in det)}",
                 "false_starts": sum(r["false_starts"] for r in rs),
                 "splits": sum(r["split_utterances"] for r in rs),
-                "onset_ms": np.median([r["onset_detect_ms_median"] for r in rs
-                                       if r["onset_detect_ms_median"] is not None] or [np.nan]),
+                "onset_ms": float(np.median(onsets)) if onsets else None,
                 "ms_per_frame": round(np.mean([r["ms_per_frame"] for r in rs]), 3)})
     hdr = list(rows[0])
     print("| " + " | ".join(hdr) + " |\n|" + "---|" * len(hdr))
@@ -157,7 +159,8 @@ def main():
         print("| " + " | ".join(str(r[h]) for h in hdr) + " |")
     out = Path(__file__).parent / "results" / "vad_precision.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({"rows": rows, "runs": results}, indent=2, default=float))
+    out.write_text(json.dumps({"provenance": evidence, "label_method": "clean speech relative-energy proxy, not human annotation",
+                               "rows": rows, "runs": results}, indent=2, default=float, allow_nan=False), encoding="utf-8")
     print(f"\nsaved {out}")
 
 

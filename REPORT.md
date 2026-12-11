@@ -1,411 +1,171 @@
-# Report: Real-Time Multimodal Voice Agent
+# Technical report: Real-Time Multimodal Voice Agent
 
-**Goal:** a streaming assistant that hears the microphone and sees the webcam continuously,
-answers with streamed speech starting **< 500 ms after the user stops talking (TTFAB)**, and
-stops within **150 ms** when the user interrupts.
+Status: engineering prototype with tested streaming components. **The live sub-500 ms target is not achieved in the retained evidence, and actual browser/audio-device barge-in within 150 ms remains unverified.** This report separates implementation, offline tests, historical results and outstanding acceptance work.
 
-**Result in one paragraph.** The four phases are implemented as decoupled asyncio stages behind
-a single WebSocket. The latency budget is attacked in four ways:
-- *ending the turn earlier* (semantic eager endpointing);
-- *starting the work before the turn ends* (speculative VLM + TTS during the user's pause,
-  audio held until commit);
-- *removing set-up costs* (pre-warmed HTTP/TLS and TTS sockets);
-- *making the first sound smaller* (first-clause TTS chunking).
+The assignment requires continuous webcam and microphone ingestion, visual context selection, conversational memory, streamed speech, TTFAB below 500 ms after the user finishes speaking, and cancellation of generation and playback within 150 ms of an interruption. The complete submission checklist is in [SUBMISSION.md](SUBMISSION.md).
 
-Measured results:
-- **Barge-in:** the server cancels generation in **< 1 ms** after detection, and the client
-  stops playback **~1.4 ms** after detection. From the first frame of the user's interrupting
-  voice to the stop command, it takes **~96 ms** (p95 103 ms), most of which is the
-  deliberate 64–96 ms VAD confirmation window.
-- **Vision:** the keyframe filter keeps **3.3 %** of camera frames with **100 %** recall of
-  visual events. It needs 3× fewer images than 0.5 fps sampling and 6× fewer than 1 fps for
-  the same recall, at 0.7 ms CPU per frame.
-- **VAD:** Silero VAD reaches **F1 0.94–0.97** from clean audio down to 5 dB SNR, with
-  0 false starts.
-- **TTFAB:** with the pipeline's own overheads measured and the models' timings simulated,
-  client TTFAB is **mean 463 ms, median 454 ms** (85 % of turns < 500 ms). Live numbers with Groq + Deepgram are in §6 and depend on the
-  network path to the providers.
+## 1. Requirement coverage
 
-**Requirement map.**
-
-| requirement | where | status |
+| Requirement / rubric | Implementation | Evidence and remaining work |
 |---|---|---|
-| webcam + mic streamed to the server over one connection | `web/app.js`, `server/session.py` | done |
-| VAD with low false starts under noise | `server/audio/`, §2 | F1 0.94–0.97, 0 false starts |
-| keyframe filtering / token optimisation | `server/vision/`, §3 | 3.3 % of frames kept, 100 % event recall |
-| streamed ASR → VLM → TTS with sentence chunking | `server/pipeline/`, §4 | done |
-| TTFAB < 500 ms | §6 | met with simulated model timings (mean 463 ms); live from India on free tiers ~0.8–1.2 s, explained in §6 |
-| barge-in < 150 ms | §5 | ~96 ms voice onset → stop (p95 103 ms); server cancel < 1 ms |
-| one coherent voice, robust to limits | §6b | single active session, Groq → OpenAI failover, spoken notices instead of silence |
-| reproducibility | §9, CI | 38 tests; CI also builds the Docker image and runs an end-to-end benchmark inside it |
+| Ingestion + VAD (15 points) | One WebSocket, AudioWorklet PCM capture, Silero ONNX VAD, audio gating and pre-roll | Offline VAD/noise benchmark and protocol tests; long-session, poor-network and real microphone acceptance still needed |
+| Visual buffering (15 points) | Change-aware keyframes, bounded vision queue/history, current-frame selection and temporal mosaic | Synthetic filter baseline comparison; new local finger/shirt checks need a larger labelled webcam evaluation |
+| Streaming inference + TTFAB + accuracy (25 points) | Streaming ASR, token-stream LLM, clause-stream TTS, overlapping tasks, warm connections | Historical live mean 1181.6 ms over 6 audio arrivals from 9 attempts; 0/9 below 500 ms. Current implementation needs a fresh live run and manual visual grading |
+| Barge-in (15 points) | Priority interrupt message, discarded cancelled audio, stopped browser sources, cancelled local response tasks | Unit/playback tests and headless control-message timings; no acoustic stop measurement or remote-provider compute-stop acknowledgement |
+| Architecture (15 points) | Async stages for input, vision, turn management, inference and output; image work on one worker thread | Components are decoupled. Some non-vision queues remain unbounded and require an overload policy/stress test |
+| Reproducibility (15 points) | README, setup scripts, Dockerfile, offline assets, CI, per-turn JSONL, source/asset fingerprints | Local tests pass. Current Docker image has not been built on this machine; final source link, curated evidence and demo recording must be checked before submission |
 
----
+WebSocket satisfies the brief's choice of WebSockets **or** WebRTC. Both transports are not required. A Python implementation and CPU/cloud split are design choices; the brief does not prescribe a language, model, provider or GPU.
 
-## 1. System overview
+## 2. Architecture and data flow
 
-```
-Browser ── one WebSocket ──► Server (Python 3.12, FastAPI, asyncio)
-  mic  : AudioWorklet, 48 kHz -> 16 kHz int16, 32 ms frames      (0x01)
-  cam  : canvas -> JPEG q0.7, 4 fps, skipped under backpressure   (0x02)
-  out  : TTS PCM 24 kHz with (turn_id, seq) header                (0x10)
-  ctrl : JSON (state, transcript, metrics, interrupt, resume, ping/pong)
+```text
+Browser microphone -> 16 kHz int16 PCM, 32 ms frames --+
+Browser camera ----> JPEG at up to 4 fps -------------+--> WebSocket reader
+                                                         | audio -> VAD -> streaming ASR
+                                                         | video -> keyframe worker -> visual buffer
+                                                         v
+                                                TurnManager actor + conversation history
+                                                         |
+                                       current evidence / selected temporal evidence
+                                                         |
+                                  supported local camera check OR streaming vision LLM
+                                                         |
+                                               clause chunker -> streaming TTS
+                                                         |
+                                        one turn-tagged PCM stream -> browser player
 ```
 
-| stage | component | runs on |
+Control messages use JSON; binary frames have a kind byte. Outgoing audio includes a turn ID and sequence number. The browser rejects duplicates and late audio from cancelled/superseded turns. A newer connection replaces the previous active session, so the deployment currently supports one active speaking session. It is not a concurrent multi-user service.
+
+The measured development machine has an Intel Core i5-1335U, Intel Iris Xe graphics and about 15.7 GiB usable RAM. General ASR, VLM reasoning and TTS currently use configured cloud services; local VAD, image filtering, hand landmarks and pose/colour checks use CPU. Benchmark artifacts record OS, Python/library versions, source hash, Git revision/dirty state, and asset hashes. A source hash identifies the working tree even before a release commit is created.
+
+## 3. Phase 1: ingestion and VAD
+
+The browser captures microphone audio through AudioWorklet and sends 32 ms frames. Camera capture runs continuously and skips frames when WebSocket buffered data is high. The server's two-frame vision queue drops old frames, favouring freshness. VAD gates ASR traffic and retains pre-roll so initial consonants are not intentionally discarded.
+
+Defaults are 64 ms speech confirmation; a 160 ms pause triggers ASR finalization; eager endpointing can commit a complete-looking transcript after 256 ms silence; the fallback endpoint is 480 ms. While the agent is audible, confirmation uses a stricter threshold and nominal 96 ms speech window. Frame scheduling and probability history affect observed wall-clock timing.
+
+The endpoint-completeness decision is a text heuristic. Continuation handling can withdraw an eager answer and merge resumed speech. Browser acoustic echo cancellation and an echo-text guard help avoid responding to synthesized speech, but speakerphone/double-talk robustness still needs real device tests.
+
+`bench/bench_vad.py` compares Silero with an energy baseline on recorded synthetic speech with added noise. Historical clean-to-5 dB conditions gave roughly F1 0.94-0.97. Labels derive from clean-speech energy, not independent human annotation, so this is a controlled regression test rather than universal VAD accuracy. Full tables are retained with the evidence.
+
+## 4. Phase 2: visual context and local checks
+
+The keyframe selector uses a small luminance/colour signature and local change scores. Candidate settling avoids retaining only blurred transition frames. Refresh frames retain a static scene over time. The buffer selects a current view or labelled temporal frames; a mosaic reduces the number of attached image payloads at the cost of per-tile detail. Token estimates depend on the configured model and are not provider-independent billing measurements.
+
+Present-tense questions use the latest received frame even if a subtle finger change did not cross the keyframe threshold. Frames older than the freshness limit are rejected. Historical questions preserve selected temporal context. The UI evidence thumbnail shows the actual selected evidence.
+
+Two narrow visual tasks can avoid a VLM call:
+
+- Finger counting: MediaPipe hand landmarks plus joint geometry, including either hand and mirrored views.
+- Shirt colour: a pose-guided torso crop and dominant colour classification.
+
+Uncertain local results defer to the configured VLM when available. Missing evidence or exhausted image quota produces an explicit notice rather than silently asking a text-only model to guess. Local answers still use the same ASR/TTS and playback path; they do not make the whole assistant offline. Small example-image smoke tests are not a representative finger-count or clothing-colour accuracy study. Occlusion, closed/curled hands, lighting, patterned clothing and partial bodies remain difficult.
+
+The historical filter experiment contains **390 synthetic frames over 78 seconds and 11 labelled events**. The selector kept 13 frames (3.3%) and retained all 11 events; 0.5 fps sampling kept 39 frames and 1 fps kept 78 for the same event recall. One retained frame was labelled blurry. These results concern selection on that sequence, not real-world perception accuracy or total runtime API token savings. The current-frame answer path also processes recent frames beyond retained historical keyframes.
+
+## 5. Phase 3: streamed response generation
+
+ASR finalization overlaps endpointing. Non-visual turns may speculate during a pause when budget permits; generated audio is held until commit and discarded if speech resumes. Visual questions deliberately skip speculative image calls to preserve quota and use evidence close to the actual question. Old runs with 100% speculative hits do not describe the current visual path.
+
+The LLM token stream feeds a clause/sentence chunker while the TTS stream emits PCM. The first clause can reach TTS before the entire answer is generated. Warm connections reduce setup overhead. The player schedules chunks consecutively through one AudioContext. Duplicate packets, stale resumes, interrupted audio and superseded responses are covered by regression tests.
+
+Conversation history retains a limited number of text turns. A hard combined text/token budget and long-utterance policy are still needed for pathological inputs; a turn-count cap alone does not bound every prompt. Image budget estimates and rate-limit backoff prevent some quota waste, but they cannot make an unavailable provider answer.
+
+## 6. Measurement definitions and evidence
+
+| Metric | Actual boundary | Limitation |
 |---|---|---|
-| VAD | Silero VAD v5 (ONNX, 0.13 ms / frame) + hysteresis segmenter | CPU, event loop |
-| ASR | Deepgram `nova-3` streaming, `Finalize` on pause | cloud, persistent WS |
-| Vision | local-change keyframe selector + visual buffer + mosaic | CPU, 1 worker thread |
-| Reasoning | Groq `qwen/qwen3.8-27b` (vision), streaming, thinking disabled | cloud, warm HTTP/1.1 pool |
-| TTS | Deepgram `aura-2` streaming WS, one socket per response from a warm spare | cloud |
-| Orchestration | `TurnManager` actor + `ResponseRun` (LLM → chunker → TTS) | event loop |
+| Headless client `ttfab_client_ms` | Last energy-positive input frame sent -> first audio packet received, on one client clock | Energy threshold is -35 dB relative to peak in 32 ms frames; approximate utterance boundary, no speaker playback |
+| Server `ttfab_ms` | Server VAD last voiced frame arrival -> first audio enqueued for socket output | Excludes outbound queue/socket/device delay |
+| Server `ttfab_client_ms` | Server VAD last voiced frame arrival -> browser playback-start ACK received | Different from the headless field of the same name; ACK includes return transit and is not an acoustic onset |
+| Headless onset-to-interrupt | Interruption's first energy-positive frame sent -> interrupt control message received | Measures control path only |
+| `server_cancel_ms` | Detection -> local cancel handler returned | Does not prove remote provider stopped compute or every task has completed cleanup |
+| `client_stop_ms`, legacy `onset_to_silence_ms` | Detection/onset -> playback-stop ACK received | Headless client simulates ACKs and played duration; neither proves actual audible silence |
+| `accuracy` / `correct` | Expected keyword with vision evidence attached, on non-notice responses | Proxy only; negations and plausible hallucinations require manual grading; mock responses are ungraded |
 
-The cloud providers were chosen for a concrete reason. The development laptop has no GPU, and
-running a VLM plus ASR plus TTS locally on CPU cannot approach 500 ms. All providers sit
-behind small interfaces (`ASRStream`, `stream()`, `TTSEngine`) with **mock implementations**,
-so the whole system runs and is tested offline.
+The revised statistics exclude errors/notices from response latency percentiles, reject nonfinite/negative TTFAB, accept a valid zero, and use **all attempted cases** as the under-500 ms rate denominator. Interrupted server turns are excluded from completed-response percentiles; headless interruption tests can still measure the first audio arrival of an interrupted response. Counts and population definitions accompany the results. Diagnostic log events are no longer counted as barge-ins.
 
-## 2. Phase 1: streaming ingestion and VAD
+### Historical results, before the latest camera and measurement changes
 
-**Transport.** A single WebSocket with a 1-byte kind prefix keeps audio, video and control in
-order on one connection, which makes it simple to measure. Robustness features:
-- **Backpressure at both ends.** The browser drops camera frames (never audio) when
-  `ws.bufferedAmount > 256 KB`. The server's vision queue holds 2 frames and drops the oldest,
-  so fresh frames win. Drops are counted in `dropped_backpressure`.
-- **The reader never blocks.** Audio and video are queued to their own tasks, and heavy
-  vision work is on a separate thread. Malformed control messages are logged and ignored.
-- **Reconnects.** The browser reconnects with exponential backoff and keeps capturing. The
-  Deepgram ASR socket reconnects with backoff and sends `KeepAlive` while idle. TTS sockets
-  are refreshed before they go stale.
-- **Liveness.** A ping/pong every 2 s shows the RTT in the UI.
+| Artifact | Mode | Attempts / audio arrivals | Client TTFAB mean / p95 | Interpretation |
+|---|---|---|---|---|
+| `bench-20261211-210234-mock.json` | Simulated ASR/LLM/TTS | 27 / 27 | 463.2 / 521.8 ms | 85.2% below 500 ms; simulation, not live compliance |
+| `bench-20261211-214755-live.json` | Live providers | 9 / 6 | 1181.6 / 1562.8 ms | No attempt below 500 ms; quota/provider failures and one response without image evidence |
+| `bench-20261211-223516-mock.json` | Simulated providers, interruptions | 27 / 27 | 477.7 / 520.4 ms | 77.8% below 500 ms; interrupt-command mean 95.2 ms, p95 105.9 ms; simulated playback ACK |
 
-**VAD.** Silero VAD v5 runs through `onnxruntime` with its recurrent state and 64-sample
-context carried across frames, at **0.13 ms per 32 ms frame**. The pip package is installed
-with `--no-deps`, so torch is not needed. A deterministic segmenter counts *audio frames*, not
-wall-clock time, and turns probabilities into events:
+Other retained historical runs include failed/limited configurations and are included in the evidence index. Historical JSON uses its original schema; it has not been silently rewritten using the new definitions. Old keyword-match accuracy is not a manually verified accuracy score.
 
-| event | rule (defaults) | used for |
-|---|---|---|
-| START | p ≥ 0.5 for 64 ms (p ≥ 0.7 for 96 ms while the agent is audible) | new turn / barge-in |
-| PAUSE | 160 ms below 0.35 (hysteresis) | ASR Finalize + speculative response |
-| EAGER | 256 ms of silence | commit if the transcript looks complete |
-| RESUME | speech again after PAUSE | cancel speculation |
-| END | 480 ms of silence | commit unconditionally |
+### Current offline regression
 
-Audio is **gated**: only speech, plus a 320 ms pre-roll, is streamed to the ASR. This saves
-ASR cost and gives clean utterance boundaries.
+<!-- CURRENT_RESULTS_START -->
+Two new runs used an isolated mock server on port 8001, separate from the live app:
 
-**Precision benchmark** (`bench/bench_vad.py`). Ten spoken utterances were shuffled into
-streams with random 0.6–2.5 s pauses (2 shuffles per condition, 20 utterances), with noise
-mixed in at fixed SNR. Frame labels come from the clean speech energy.
-
-| condition | VAD | precision | recall | F1 | utterances detected | false starts | onset detect |
-|---|---|---|---|---|---|---|---|
-| clean | **Silero** | 0.964 | 0.977 | **0.971** | 20/20 | 0 | 64 ms |
-| clean | energy | 0.849 | 1.0 | 0.919 | 20/20 | 0 | — |
-| white 10 dB | **Silero** | 0.941 | 0.964 | **0.952** | 20/20 | 0 | 64 ms |
-| white 10 dB | energy | 0.34 | 1.0 | 0.508 | 0/20 | 0 | — |
-| white 5 dB | **Silero** | 0.937 | 0.966 | **0.952** | 20/20 | 0 | 64 ms |
-| pink 5 dB | **Silero** | 0.917 | 0.967 | **0.942** | 20/20 | 0 | 64 ms |
-| pink 5 dB | energy | 0.34 | 1.0 | 0.508 | 0/20 | 0 | — |
-| keyboard clicks 0 dB | **Silero** | 0.96 | 0.95 | **0.955** | 20/20 | 0 | 72 ms |
-| keyboard clicks 0 dB | energy | 0.645 | 1.0 | 0.784 | 20/20 | 1 | — |
-
-Under steady noise the energy VAD sees "speech" everywhere, so it never ends a segment. Silero
-stays above 0.94 F1 everywhere, with no false starts. The 2–4 "splits" per 20 utterances are
-the two-sentence utterance being segmented at its sentence break, which is correct behaviour
-(the full table is in `bench/results/vad_precision.json`).
-
-## 3. Phase 2: dynamic visual buffering and token optimisation
-
-**Cost model.** On Groq, one image is ~2,048 prompt tokens regardless of size. Sending every
-frame of a 3 s utterance at 5 fps would cost ~30k tokens per turn, and even 1 fps sampling
-would cost ~123k image tokens per minute.
-
-**Filter design (`server/vision/keyframes.py`):**
-1. **Two-tier decode.** Every frame is decoded at 1/8 scale in the DCT domain (`Image.draft`).
-   A 64×48 luminance signature, normalised for exposure and contrast, plus two opponent-colour
-   channels, take **~0.7 ms**. Only kept frames are fully decoded (358 of 390 frames are never
-   fully decoded).
-2. **Local change metric.** The signature is split into an 8×6 grid and we score the mean of
-   the 2 most-changed cells, the larger of luminance and colour. Measured on the benchmark
-   stream:
-   - nuisances (noise, ±8 % exposure flicker, ±3 px shake) score ≤ 0.047;
-   - the smallest real event (a card) scores 0.116, and large objects 0.57–0.70.
-
-   A global mean difference cannot make this separation: a card scored the same as camera
-   shake (0.016). An early version also missed colour-only changes (red ↔ blue have similar
-   luminance), which is why the colour channels were added.
-3. **Settle-then-pick.** A change opens a candidate window. We commit once motion drops below
-   the threshold (otherwise blurred mid-motion frames would be kept), or after 600 ms. If the
-   scene reverts after ≥ 200 ms, the brief event is still kept. A static scene is refreshed
-   every 15 s.
-
-**Benchmark** (`bench/bench_vision.py`). A 78 s synthetic stream at 5 fps has exact ground
-truth. It contains 11 visual events: objects placed and removed, a card flashed for 0.6 s, a
-ball held up for 1 s, and a colour-only swap. It also contains nuisances: noise, exposure
-flicker, camera shake, motion blur, and a 20 s static stretch.
-
-| strategy | frames kept | keep ratio | event recall | redundant | blurry kept | image tokens / min |
-|---|---|---|---|---|---|---|
-| every frame | 390 | 100 % | 1.0 | 379 | 12 | 614,400 |
-| uniform 1 fps | 78 | 20 % | 1.0 | 67 | 2 | 122,880 |
-| uniform 0.5 fps | 39 | 10 % | 1.0 | 28 | 2 | 61,440 |
-| naive frame-diff > 0.005 | 69 | 17.7 % | 1.0 | 58 | 12 | 108,701 |
-| naive frame-diff > 0.01 | 40 | 10.3 % | 0.727 | 30 | 12 | 63,015 |
-| naive frame-diff > 0.02 | 20 | 5.1 % | 0.545 | 12 | 12 | 31,507 |
-| **ours** | **13** | **3.3 %** | **1.0** | 2 (planned refreshes) | 1 | **20,480** |
-
-**Per-turn selection** (`server/vision/buffer.py`). The VLM receives the freshest view plus the
-most salient earlier keyframe from the utterance window (highest change score). In `mosaic`
-mode these are tiled into **one** labelled image ("4.2s ago | now") with a caption that says
-which tile is current. That gives temporal grounding (the "what did I show you before?" test
-case) for **2,048 tokens instead of 4,096** (`multi`) or ~30,000 (all frames). Selection and
-encoding run during the speculative phase, off the critical path, and are cached.
-
-## 4. Phase 3: pipelined streaming inference
-
-The latency budget from the end of speech to the first audio byte, and what each technique
-removes:
-
-| cost | naive sequential pipeline | this system |
-|---|---|---|
-| deciding the user is done | fixed 500–800 ms silence | 256 ms if the transcript is complete (semantic eager endpoint), else 480 ms |
-| ASR final transcript | wait for endpointing | `Finalize` at 160 ms; usually back before commit |
-| VLM time-to-first-token | after commit | **starts at 160 ms of silence** (speculative), overlapping the endpoint wait |
-| TTS first byte | after the full LLM reply | first clause (≥ 18 chars) streamed to a pre-opened socket |
-| connection set-up | TLS per request | pooled keep-alive HTTP + warm-up on speech start; a spare TTS socket |
-
-**Speculation.**
-- At PAUSE the response starts on the current transcript, and its audio is **held**.
-- If the user resumes, the run is cancelled (no audio ever leaves the server).
-- At commit, if the final transcript equals the speculated one (normalised), the held audio is
-  released instantly. Otherwise the run restarts.
-- Speculation is capped at 3 attempts per turn to protect the provider's rate limits (the
-  same idea as LiveKit's `preemptive_generation` retry cap).
-
-**Semantic eager endpointing.** If the final transcript ends in sentence punctuation and not in
-a continuation word ("and", "the", "um", …), the turn ends at 256 ms instead of 480 ms. When
-this is wrong (the user continues within 1.5 s, before the answer is really audible), the
-system treats it as a **continuation**: the answer is withdrawn and the new words are merged
-into the same turn, instead of producing two half-turns.
-
-**Chunking.** The first chunk is cut at the first clause boundary ≥ 18 chars, and later chunks
-are whole sentences. Decimals ("3.5") and abbreviations ("e.g.") are not split. Markdown and
-any `<think>` reasoning are stripped even when the tags are split across tokens.
-`reasoning_effort="none"` disables Qwen3 thinking, with an automatic retry without the field
-if a model rejects it.
-
-**Conversation context.**
-- The history keeps the last 6 exchanges as text. Images are re-selected every turn rather
-  than accumulated, which keeps prompts small.
-- After a barge-in, the assistant's history entry is truncated to what the user actually
-  heard. This is estimated from the client-reported played milliseconds and per-chunk audio
-  boundaries, then marked "[interrupted by the user]".
-
-**Measurement method.** `bench/run_bench.py` is a headless client using the real protocol.
-- It streams recorded questions **in real time** (32 ms per frame) while sending scene images
-  at 4 fps.
-- **Client TTFAB** = arrival of the first TTS audio byte − the moment the question's last
-  voiced frame was sent. This includes the VAD hangover, both network directions and every
-  server stage.
-- The server also logs a per-stage timeline for every turn (`metrics/*.jsonl`).
-- **Visual-verbal accuracy:** each of the 9 questions has a synthetic scene with one correct
-  answer (colour, word, count, shape, number, direction, sign text, and one temporal question
-  whose answer is only in an *earlier* frame). The spoken answer is checked for the expected
-  keyword.
-
-## 5. Phase 4: interruption handling (barge-in)
-
-1. While the agent is audible, the VAD uses a stricter profile (p ≥ 0.7 for 96 ms) so echo or
-   noise does not trigger it. Browser AEC is on; headphones are recommended.
-2. On START the **client is told first**: the `interrupt` message uses a priority lane that
-   overtakes queued audio. The player stops every scheduled buffer at once, and the outbound
-   writer drops any remaining audio of that turn.
-3. Then the LLM HTTP stream is closed (generation stops) and the turn's TTS socket is dropped.
-   Each response has its own TTS socket, so no stale audio can leak into the next turn.
-4. **False interruptions.** If the interrupting sound produces no words (a cough, a door), the
-   client resumes the unplayed buffered audio within a 3 s window, as LiveKit's
-   `resume_false_interruption` does.
-
-| barge-in metric (ms, 18 interruptions) | mean | p50 | p95 |
+| Artifact | Attempts / valid first-audio arrivals | Client TTFAB mean / p50 / p95 / max | <500 ms rate |
 |---|---|---|---|
-| client: onset of interrupting speech → `interrupt` received | 96.1 | 100.4 | 103.2 |
-| server: onset → VAD barge-in decision | 60.3 | 66.5 | 69.6 |
-| server: decision → LLM + TTS cancelled | 0.1 | 0.1 | 0.3 |
-| server decision → client playback stopped (ack) | 1.3 | 1.2 | 1.9 |
+| `bench-20261211-233336-mock.json` | 27 / 27 | 585.2 / 560.5 / 775.6 / 812.3 ms | 0/27 |
+| `bench-20261211-233804-mock.json` (interruptions) | 9 / 9 | 605.3 / 584.2 / 727.5 / 817.2 ms | 0/9 |
 
-`server_cancel` and `detect→client stop` are well under the 150 ms target. The
-onset→stop-command figure includes the deliberate VAD confirmation window and is still under
-150 ms. Audio already inside the browser's output buffer adds a few ms of device latency.
+Both passed the harness's response/evidence checks, with no reported errors/notices or missing initial audio. The nine interruption controls arrived in mean 99.6 ms, p95 121.5 ms, maximum 124.0 ms from the benchmark's speech-onset proxy. Playback ACKs were simulated, so these are **not** actual speaker-stop measurements. Mock answers are ungraded and do not answer the visual tasks through a real VLM.
 
-## 6. TTFAB results
+**Neither current mock run meets the 500 ms goal.** Speculation was skipped for these visual questions by design. The higher latency than earlier speculative runs is reported rather than hidden. The general live path needs further engineering and final acceptance; narrowing a task to local finger/colour checks does not prove the full challenge solved.
 
-**Pipeline overhead (mock providers, 27 turns).** Mock mode replaces the three cloud models
-with stand-ins of realistic timing (ASR finalize 60 ms, LLM first token 180 ms, TTS first byte
-90 ms). Everything else is real: VAD on recorded speech, vision, speculation, chunking and
-transport. This isolates the system's own contribution.
+Each run includes its captured source fingerprint and environment. Final documentation, setup error checks and offline benchmark JSON serialization were edited after these runs; the final release still needs its own frozen-revision acceptance. See [the evidence index](evidence/README.md) for all retained runs, not just the fastest ones.
+<!-- CURRENT_RESULTS_END -->
 
-| metric (ms) | n | mean | p50 | p90 | p95 | min | max |
-|---|---|---|---|---|---|---|---|
-| **TTFAB, client-measured** (end of speech → first audio byte) | 27 | **463.2** | **453.9** | 511.4 | 521.8 | 415.8 | 537.2 |
-| TTFAB, server-measured | 27 | 437.7 | 433.8 | 467.6 | 480.1 | 384.8 | 487.4 |
-| endpoint wait (end of speech → turn committed) | 27 | 281.8 | 253.4 | 358.8 | 480.2 | 222.1 | 487.4 |
-| ASR finalize | 27 | 57.4 | 62.8 | 64.8 | 65.2 | 34.1 | 69.1 |
-| LLM time to first token (mock) | 27 | 174.7 | 175.8 | 191.2 | 191.7 | 155.5 | 192.2 |
-| TTS time to first byte (mock) | 27 | 87.7 | 88.4 | 101.2 | 101.5 | 66.1 | 101.8 |
-| LLM start after end of speech | 27 | 168.5 | 172.5 | 189.3 | 190.2 | 140.9 | 192.9 |
+The current local suite passes **82 Python tests and 5 browser-player unit tests**. The player tests use a controlled AudioContext stand-in; they verify scheduling/cancellation logic rather than physical sound. One dependency deprecation warning is recorded. JavaScript syntax and whitespace checks pass. These checks do not substitute for webcam/microphone acceptance or a live benchmark. No new paid provider calls were made for this audit.
 
-- 85 % of turns under 500 ms client-side; speculation hit rate 100 %; median prompt 2,248 tokens
-  (one mosaic image + text).
-- The turns above 500 ms are those where the transcript did not look complete, so the system
-  waited for the full 480 ms hangover (endpoint wait p95 = 480 ms). This is the trade-off for
-  not cutting users off mid-sentence. Lowering `VAD_END_MS` to 400 moves p95 under 500 ms at
-  the cost of more false endpoints.
-- About 170 ms of the budget is the simulated LLM first token. With mock timings, the server
-  adds roughly 440 − (ASR 57 + LLM 175 + TTS 88) ≈ 120 ms of its own, almost all of it the
-  deliberate 160 ms pause-to-speculate wait that overlaps the endpoint wait.
-- A barge-in run (18 turns) gave the same TTFAB (mean 470, p50 456).
+## 7. Phase 4: interruption handling
 
-**Live providers (Groq + Deepgram, free tiers, measured from India, 11 Dec 2026).**
-Measured per stage, with direct probes and 18 benchmark turns:
+On a confirmed user speech start, an urgent interrupt message overtakes queued audio. The outbound writer drops subsequent audio for that turn. Browser playback stops scheduled sources and rejects late packets. The server requests cancellation of LLM/TTS tasks and closes or cancels the stream interfaces. Wordless false interruptions can resume remaining audio; the resume must belong to the current response.
 
-| stage (ms) | measured | note |
-|---|---|---|
-| ASR finalize → final transcript | p50 170 (152–215) | Deepgram **EU** endpoint; the US endpoint measured 390–480 |
-| endpoint wait (end of speech → commit) | p50 ~350 | eager commit as soon as the final transcript arrives |
-| VLM first token, text only | 100–160 | Groq answers text fast from here |
-| VLM first token, with one image | 340–480 | the image adds ~250–300 ms of prefill |
-| TTS first byte | 200–280 | Deepgram **EU**; the US endpoint measured ~320 |
-| **TTFAB, client-measured** | **~0.8–0.86 s text, ~1.0 s with image** | without speculation (see below) |
+The protocol path has historical sub-150 ms timings, but the full requirement remains open: demonstrate speech onset to browser output stopping, and independently establish local generation task cancellation. Add browser-clock timestamps for VAD onset correlation, interrupt receipt, source stop and audio output, using loopback/recorded output for an acoustic check. Report worst case and tail percentiles across repeated interruptions, including double-talk. Do not label a simulated ACK as measured silence.
 
-**Benchmark run with images (9 questions, 40 s apart, `bench-20261211-214755-live.json`).**
-A browser tab was also connected for part of the run, and the account reached Groq's
-**daily** free limit (200,000 tokens/day) during question 7.
+## 8. Free-use constraints and optimization priorities
 
-| metric (ms) | n | mean | p50 | p90 | min | max |
-|---|---|---|---|---|---|---|
-| TTFAB, client-measured | 6 | 1182 | 1165 | 1524 | 663 | 1602 |
-| endpoint wait | 6 | 367 | 337 | 449 | 309 | 501 |
-| ASR finalize (EU) | 6 | 174 | 165 | 204 | 152 | 223 |
-| VLM first token | 6 | 555 | 486 | 902 | 122 | 931 |
-| TTS first byte (EU) | 6 | 252 | 266 | 286 | 203 | 288 |
+The user requires no paid services. The current stack is **not an unlimited free/offline live assistant**: Groq has account limits, Deepgram depends on account/trial allowance, and the optional OpenAI adapter can incur charges. OpenAI is not required and should remain disabled for this submission constraint. Mock mode is free but does not perform real conversational reasoning. Local camera checks remove only the supported tasks' VLM quota dependency.
 
-- Visual answers: 5 of the 6 answered questions had the image. Four of those were right (red
-  circle, BANANA, triangle, 42) and one was wrong (five squares instead of three). The other
-  answered question had no image, so the model asked to repeat.
-- Speculation hit 2 of 9 times.
-- The last 3 questions got no answer:
-  - Groq refused every request (daily limit reached);
-  - Deepgram refused new speech connections (HTTP 429) while two sessions were open.
+Highest-priority engineering work is:
 
-  Both are now handled: the budget ignores daily-limit figures, and a refused speech socket is
-  retried with back-off. A daily limit can only be fixed by waiting or by a paid tier.
+1. Validate an actual no-charge live ASR/TTS route or implement local adapters and benchmark them on the target laptop. A local model's speed cannot be assumed to satisfy 500 ms.
+2. Profile the final live configuration using identical assets and a frozen source revision. Historical live stage times show VLM first token and TTS startup as major costs. Cache/warm reusable sessions and emit a short **correct** first clause; filler acknowledgements must not be counted as successful answers.
+3. Tune endpointing against false-cutoff and noise tests. A 480 ms fallback leaves almost no 500 ms budget for work that begins after the endpoint. Lowering it blindly risks interrupting users and does not fix provider latency.
+4. Retain the local fast path and fresh evidence preview, and measure both accuracy and latency on unseen hands/clothing. Extend supported local tasks only when evaluation shows a clear benefit.
+5. Add bounded queues and explicit overload/disconnect behaviour for audio, output and provider streams; cap total text context; test slow clients and long sessions. Do not silently accumulate seconds of stale audio.
+6. Run ablations with and without keyframe selection, connection warming and permitted text speculation. Report resource/latency/accuracy changes, not just a best-case mean.
 
-Visual answers were correct when the image was sent ("The circle in front of you is red",
-"The number on the screen is 42", "The star is green", "It says STOP"). One count was
-wrong ("five" blue squares instead of three).
+Useful distinguishing features already present are fresh visual evidence, narrow on-device camera answers, honest quota/uncertainty handling and a single consistent voice. The strongest remaining improvement is trustworthy evidence that the core targets work.
 
-**Why live TTFAB is above 500 ms here, and what would fix it:**
-- **The provider stages alone exceed the budget for image questions.** VLM first token with an
-  image (~400 ms) plus TTS first byte (~250 ms) is ~650 ms, before any endpointing. Text-only
-  turns come out at ~0.8 s.
-- **The free tier disables speculation most of the time.** Groq allows ~7,000 input tokens per
-  minute, and one image costs ~1,800 tokens. A speculative image request plus a possible retry
-  needs ~4,200 tokens available, so the budget logic (§6b) usually waits for the commit
-  instead. With speculation, the VLM call would start ~190 ms earlier (at 160 ms of silence
-  instead of ~350 ms). Mock mode (100 % hit rate) shows this is where the system gets under
-  500 ms.
-- **Levers, in order of impact:**
-  1. a paid tier or a higher rate limit, so speculation is always on;
-  2. Groq's own TTS (Orpheus), co-located with the VLM (it needs the terms accepted in the
-     Groq console);
-  3. a server next to the providers instead of a laptop in India.
+## 9. Reproduce and review
 
-To reproduce, close every browser tab (they share the same token budget), then run:
-`python -m bench.run_bench --runs 1 --gap 40`
+Use the setup instructions in README. Offline fixtures are checked in; regenerating them is optional. In a separate terminal, launch an isolated test server:
 
-### 6b. Rate limits and robustness (added after the first live run)
-The first live run on the free tier failed in a way mock mode could not show. Speculative
-image requests used up the 7,000 tokens/min budget, and the committed answers got HTTP 429.
-**The agent went silent on 8 of 9 questions.** Fixes, each covered by a test in
-`tests/test_budget.py`:
-- **Token bucket.** It mirrors Groq's input-tokens-per-minute meter, which refills
-  continuously (a 429 saying "Used 5,826 … try again in 9.0 s" matches the refill rate
-  exactly). It is corrected with the real `usage` and synced from the "Used" figure in any
-  429, so other tabs using the same key are accounted for.
-- **Budget-aware speculation.** A speculative run starts only if the budget would still
-  cover the real answer after a miss.
-- **Vision gate.** The image is attached only to questions that look visual: about 300
-  tokens instead of 2,100 for "tell me a joke", and a faster first token.
-- **Graceful degradation.** If an image does not fit, the model answers from text and is
-  told why. If the provider still refuses, the agent speaks a one-line notice. It never goes
-  silent.
-- **Echo guard.** Live testing on laptop speakers showed the agent "interrupted" by its own
-  voice (transcripts like "Deloitte is a global…", repeating its previous answer). An
-  interruption whose transcript is mostly a contiguous run of what the agent was saying at
-  that moment is now ignored, and playback resumes. Headphones are still recommended.
-- **Daily quota.** The 200,000 tokens/day limit ran out during testing. A daily 429 now stops
-  image requests and speculation until Groq's retry time, and the model is told it cannot
-  see the camera so it says so honestly. A parser bug read "try again in 1m30s" as 30 s; it
-  now handles minutes and hours.
-- **One voice.** A user heard two voices at once. A second click on Start while the camera
-  was still opening had created a second socket and server session in the same page, and both
-  answered. Now Start runs once, a page never holds two sockets, the server keeps one active
-  session (a newer tab takes over and the old one is muted and told why, without
-  reconnecting), and the player never plays two answers at once (`test_second_connection_replaces_the_first`).
-- **Provider failover.** `server/llm/fallback.py` puts Groq first (fastest first token) and
-  OpenAI second. A request goes to OpenAI when Groq is known to be limited (a recent 429, its
-  daily quota, or too little per-minute budget for an image turn), and a Groq 429 *before any
-  text* re-sends the same request to OpenAI, so the user hears one answer instead of an
-  apology. OpenAI images go with `detail=low`, which costs far fewer tokens than on Groq and
-  loses nothing, because keyframes are already ≤ 512 px. Each turn records which model
-  answered. A bad key or no credit is reported as such, not as a rate limit.
-
-**Regression check after these changes (mock providers, 27 turns with barge-in, 11 Dec 2026):**
-client TTFAB mean 478 ms / p50 486 ms (78 % < 500 ms), speculation hit rate 100 %, barge-in
-voice onset → interrupt mean 95 ms / p95 106 ms, server cancel 0.1 ms. This matches the
-original run within mock-timing jitter. Note: a `.env` written for live use had been
-applying the 7,000 tokens/min limit to mock mode too (mean 624 ms, speculation skipped); the
-limit now applies to live providers only.
-
-## 7. Design decisions and trade-offs
-
-| decision | why | cost |
-|---|---|---|
-| cascaded ASR → VLM → TTS rather than a speech-to-speech model | every stage is observable and swappable, and the VLM can see images | more hops, so latency must be engineered (§4) |
-| WebSocket rather than WebRTC | one ordered channel, easy to measure and debug, works through any proxy | no built-in jitter buffer or AEC; browser AEC + a client playout queue are used instead |
-| speculative audio held, not played | instant release on commit with no risk of talking over the user | wasted LLM/TTS calls when speculation misses (capped at 3) |
-| text heuristic for end-of-turn | zero latency, no model download | less accurate than audio-based models (Smart Turn v3); mitigated by turn continuation |
-| mosaic of keyframes | temporal context at one image's token cost | lower resolution per tile |
-| one TTS socket per response | cancellation is just "drop the socket" | one connect per turn, hidden by the warm spare |
-
-## 8. What I would do next
-- Replace the text heuristic with an audio end-of-turn model (Pipecat Smart Turn v3, BSD
-  licensed, ONNX).
-- Deepgram Flux (turn detection inside the recogniser) to remove the separate Finalize round trip.
-- Deploy the server next to the providers and measure the network share of TTFAB separately.
-- Measure OpenAI's first token from India against Groq's on the same benchmark, and route
-  per turn by measured latency rather than a fixed order.
-- Add question-aware frame selection: weight keyframes by similarity to the question
-  (e.g. a CLIP score), following the keyframe/key-token selection literature (KTV,
-  StreamingTOM).
-
-## 9. Reproducing everything
 ```powershell
-.\scripts\setup.ps1                                  # deps + tests (38 pass)
-.\.venv\Scripts\python -m bench.bench_vad            # §2 table
-.\.venv\Scripts\python -m bench.bench_vision         # §3 table
-$env:PROVIDERS="mock"; .\.venv\Scripts\python -m server.main   # in one terminal
-.\.venv\Scripts\python -m bench.run_bench --runs 3 ; .\.venv\Scripts\python -m bench.run_bench --runs 2 --bargein
+$env:PROVIDERS = "mock"
+$env:PORT = "8001"
+$env:LLM_INPUT_TPM = "0"
+.\.venv\Scripts\python -m server.main
 ```
-Raw results are written to `bench/results/`.
 
-### References (state of the art consulted)
-- LiveKit Agents: preemptive generation and turn tuning — https://docs.livekit.io/agents/logic/turns/tuning/
-- LiveKit: resuming after false interruptions — https://cdn.jsdelivr.net/gh/livekit/agents@main/examples/voice_agents/resume_interrupted_agent.py
-- Pipecat Smart Turn (open end-of-turn model) — https://github.com/pipecat-ai/smart-turn
-- Cresta: engineering sub-second voice agent latency — https://cresta.com/blog/engineering-for-real-time-voice-agent-latency
-- Deepgram: audio pre-processing and barge-in — https://developers.deepgram.com/guides/deep-dives/audio-preprocessing-barge-in
-- StreamingTOM: streaming token compression for video LLMs — https://arxiv.org/abs/2510.18269v2
-- KTV: keyframes and key tokens selection — https://arxiv.org/html/2602.03615
+In another terminal:
+
+```powershell
+.\.venv\Scripts\python -m pytest -q
+node --test tests/test-playback.cjs
+.\.venv\Scripts\python -m bench.run_bench --url ws://127.0.0.1:8001/ws --runs 3 --gap 0.3 --check
+.\.venv\Scripts\python -m bench.run_bench --url ws://127.0.0.1:8001/ws --runs 1 --bargein --gap 0.3 --check
+.\.venv\Scripts\python -m bench.bench_vad
+.\.venv\Scripts\python -m bench.bench_vision
+```
+
+The headless client preflights `/api/health` and refuses live mode unless `--allow-live` is supplied explicitly. It also takes over the server's single active session; use a separate port. `--check` fails on missing audio/errors/notices or requested interruption evidence; it does **not** enforce the 500/150 ms targets or semantic correctness.
+
+Docker and CI definitions exist, but successful CI and a clean-machine Docker run for the final revision still need to be verified. Review the evidence index and [manual acceptance plan](docs/MANUAL_ACCEPTANCE.md), then record the [demo](docs/DEMO_SCRIPT.md). Freeze and publish the reviewed source revision before sending the repository link. Keep `.env`, user transcripts/metrics and virtual environments out of the submission.
+
+## 10. References and attribution
+
+- Assignment: [Topcoder challenge](https://www.topcoder.com/opportunities/challenge/4170bd94-996f-40cb-9c2d-c0afd57c3fb0), supplied six-page PDF. Requirement text is the source of acceptance targets; the final portal timeline/forum/scorecard must also be checked.
+- [Silero VAD](https://github.com/snakers4/silero-vad), [MediaPipe](https://github.com/google-ai-edge/mediapipe), [Hand Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker), [Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker).
+- [Groq documentation](https://console.groq.com/docs/overview), [Deepgram documentation](https://developers.deepgram.com/).
+- UI reference and retained MIT notice: [Apple Design Skill](https://github.com/dickwu/apple-design-skill), [third-party notices](THIRD_PARTY_NOTICES.md). Model downloads use versioned upstream URLs and SHA-256 validation.

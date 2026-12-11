@@ -41,7 +41,7 @@ class FakeOut:
 class FakeVision:
     stats = SimpleNamespace(frames_in=0)
 
-    async def select(self, since_ts):
+    async def select(self, since_ts, current_only=False):
         return None
 
 
@@ -68,10 +68,10 @@ async def test_speculative_turn_is_committed_and_measured(tmp_path):
     loop_task = asyncio.create_task(tm.loop())
     now = time.perf_counter()
     tm.post("vad_start", t_onset=now, t_detect=now)
-    tm.post("transcript", ev=TranscriptEvent("what is this", False, False, now))
+    tm.post("transcript", ev=TranscriptEvent("tell me a joke", False, False, now))
     tm.post("vad_pause", t=now)                          # speculation starts here
     await asyncio.sleep(0.01)
-    tm.post("transcript", ev=TranscriptEvent("what is this", True, True, time.perf_counter()))
+    tm.post("transcript", ev=TranscriptEvent("tell me a joke", True, True, time.perf_counter()))
     await asyncio.sleep(0.15)                            # hangover: LLM + TTS already running
     t_end = time.perf_counter()
     tm.post("vad_end", t_speech_end=t_end)
@@ -274,3 +274,27 @@ def test_second_connection_replaces_the_first(monkeypatch, tmp_path):
                     if m["type"] == "pong":
                         break
                 assert m["type"] == "pong"
+
+
+@pytest.mark.asyncio
+async def test_reset_stops_response_and_clears_visual_followup_memory(tmp_path):
+    tm, out = make_tm(tmp_path, llm=MockLLM(ttft_ms=5, tokens_per_s=20))
+    task = asyncio.create_task(tm.loop())
+    try:
+        now = time.perf_counter()
+        tm.post("vad_start", t_onset=now, t_detect=now)
+        tm.post("transcript", ev=TranscriptEvent("Tell me a long story.", True, False, now))
+        tm.post("vad_end", t_speech_end=now)
+        await wait_for(lambda: tm.state == "speaking")
+        run = tm.run
+        tm.last_local_question = "fingers"
+        tm.post("reset")
+        await wait_for(lambda: tm.state == "listening")
+        assert run.cancelled and run.id in out.cancelled
+        assert tm.history == [] and tm.last_local_question is None and tm.utt is None
+        count = len(out.audio_frames)
+        await asyncio.sleep(.05)
+        assert len(out.audio_frames) == count
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

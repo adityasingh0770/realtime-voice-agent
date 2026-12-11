@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import json
+from .evidence import provenance
 import time
 from pathlib import Path
 
@@ -119,6 +120,7 @@ def evaluate(name, kept_idx, frames, events, feature_ms):
 
 
 def main():
+    evidence = provenance()
     frames = make_stream()
     events = events_of(frames)
     n = len(frames)
@@ -163,8 +165,12 @@ def main():
     print("\nimage tokens per turn:", json.dumps(per_turn, indent=1))
     out = Path(__file__).parent / "results" / "vision_filter.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({"events": len(events), "frames": n, "results": results,
-                               "reasons": sel.stats.reasons, "per_turn_tokens": per_turn}, indent=2))
+    out.write_text(json.dumps({"provenance": evidence, "evidence_type": "synthetic_scene_selection",
+                               "token_counts": "estimates under fixed IMG_TOKENS; not measured API billing",
+                               "cpu_scope": "signature feature computation only; excludes full decode, encoding and inference",
+                               "events": len(events), "frames": n, "results": results,
+                               "reasons": sel.stats.reasons, "per_turn_tokens": per_turn}, indent=2,
+                              allow_nan=False), encoding="utf-8")
     print(f"saved {out}")
 
 

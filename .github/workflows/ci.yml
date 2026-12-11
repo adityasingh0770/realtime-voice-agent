@@ -9,6 +9,9 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install -r requirements-dev.txt && pip install --no-deps silero-vad==5.1.2
       - run: pytest -q
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: node --test tests/test-playback.cjs
       - run: python -m bench.bench_vision
       - run: python -m bench.bench_vad
 
@@ -27,6 +30,6 @@ jobs:
           done
           docker logs agent; exit 1
       - name: end-to-end turn over the WebSocket
-        run: docker exec agent python -m bench.run_bench --url ws://127.0.0.1:8000/ws --runs 1 --bargein --gap 0.3
+        run: docker exec agent python -m bench.run_bench --url ws://127.0.0.1:8000/ws --runs 1 --bargein --gap 0.3 --check
       - if: always()
         run: docker logs agent | tail -40

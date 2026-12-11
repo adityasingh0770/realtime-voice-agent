@@ -1,0 +1,259 @@
+{
+  "summary": {
+    "config": {
+      "providers": "live",
+      "groq_model": "qwen/qwen3.8-27b",
+      "groq_reasoning_effort": "none",
+      "llm_max_tokens": 150,
+      "llm_temperature": 0.4,
+      "deepgram_stt_model": "nova-3",
+      "deepgram_tts_model": "aura-2-asteria-en",
+      "tts_sample_rate": 24000,
+      "vad_backend": "silero",
+      "vad_threshold": 0.5,
+      "vad_neg_threshold": 0.35,
+      "vad_start_ms": 64,
+      "vad_speculate_ms": 160,
+      "vad_eager_ms": 256,
+      "vad_end_ms": 480,
+      "vad_preroll_ms": 320,
+      "bargein_threshold": 0.7,
+      "bargein_ms": 96,
+      "asr_finalize_timeout_ms": 500,
+      "spec_max_attempts": 3,
+      "continuation_window_s": 1.5,
+      "false_interrupt_window_s": 3.0,
+      "vision_mode": "mosaic",
+      "vision_max_images": 2,
+      "vision_window_s": 10.0,
+      "vision_image_max_side": 512,
+      "kf_change_threshold": 0.08,
+      "kf_motion_threshold": 0.1,
+      "kf_settle_timeout_ms": 600,
+      "kf_min_interval_ms": 300,
+      "kf_refresh_s": 15.0,
+      "kf_min_sharpness": 15.0,
+      "history_turns": 6,
+      "metrics_dir": "metrics",
+      "llm_model": "qwen/qwen3.8-27b",
+      "vision_mode_override": null
+    },
+    "turns": 9,
+    "ttfab_client_ms": {
+      "n": 1,
+      "mean": 1554.6,
+      "p50": 1554.6,
+      "p90": 1554.6,
+      "p95": 1554.6,
+      "min": 1554.6,
+      "max": 1554.6
+    },
+    "ttfab_server_ms": {
+      "n": 1,
+      "mean": 1508.4,
+      "p50": 1508.4,
+      "p90": 1508.4,
+      "p95": 1508.4,
+      "min": 1508.4,
+      "max": 1508.4
+    },
+    "endpoint_wait_ms": {
+      "n": 1,
+      "mean": 476.4,
+      "p50": 476.4,
+      "p90": 476.4,
+      "p95": 476.4,
+      "min": 476.4,
+      "max": 476.4
+    },
+    "asr_finalize_ms": {
+      "n": 1,
+      "mean": 307.7,
+      "p50": 307.7,
+      "p90": 307.7,
+      "p95": 307.7,
+      "min": 307.7,
+      "max": 307.7
+    },
+    "llm_ttft_ms": {
+      "n": 1,
+      "mean": 651.1,
+      "p50": 651.1,
+      "p90": 651.1,
+      "p95": 651.1,
+      "min": 651.1,
+      "max": 651.1
+    },
+    "tts_ttfb_ms": {
+      "n": 1,
+      "mean": 306.2,
+      "p50": 306.2,
+      "p90": 306.2,
+      "p95": 306.2,
+      "min": 306.2,
+      "max": 306.2
+    },
+    "llm_start_vs_speech_end_ms": {
+      "n": 1,
+      "mean": 477.7,
+      "p50": 477.7,
+      "p90": 477.7,
+      "p95": 477.7,
+      "min": 477.7,
+      "max": 477.7
+    },
+    "prompt_tokens": {
+      "n": 1,
+      "mean": 1189.0,
+      "p50": 1189.0,
+      "p90": 1189.0,
+      "p95": 1189.0,
+      "min": 1189,
+      "max": 1189
+    },
+    "speculation_hit_rate": 0.0,
+    "ttfab_client_under_500_rate": 0.0,
+    "accuracy": 0.111
+  },
+  "results": [
+    {
+      "case": "red_circle",
+      "question": "What color is the circle in front of me?",
+      "expect": [
+        "red"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 6791, Requested 2185. Please try again in 16.937142857s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "banana_card",
+      "question": "What word is written on the card?",
+      "expect": [
+        "banana"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 5907, Requested 2183. Please try again in 9.342857142s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "three_squares",
+      "question": "How many blue squares can you see?",
+      "expect": [
+        "three",
+        "3"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 4954, Requested 2183. Please try again in 1.174285714s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "triangle",
+      "question": "What shape am I showing you?",
+      "expect": [
+        "triangle"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 6271, Requested 2182. Please try again in 12.454285714s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "number_42",
+      "question": "What number is on the screen?",
+      "expect": [
+        "42",
+        "forty-two",
+        "forty two"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 5438, Requested 2182. Please try again in 5.314285714s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "green_star",
+      "question": "What color is the star?",
+      "expect": [
+        "green"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 6803, Requested 2181. Please try again in 17.005714285s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "arrow_left",
+      "question": "Which way is the arrow pointing?",
+      "expect": [
+        "left"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 6315, Requested 2182. Please try again in 12.831428571s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "stop_sign",
+      "question": "What does the sign say?",
+      "expect": [
+        "stop"
+      ],
+      "error": "RuntimeError: Groq HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `[REDACTED]` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Used 5435, Requested 2181. Please try again in 5.279999999s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "ttfab_client_ms": null,
+      "answer": "",
+      "correct": false,
+      "run": 0
+    },
+    {
+      "case": "before_cat",
+      "question": "What word did you see on the card before this one?",
+      "expect": [
+        "cat"
+      ],
+      "server": {
+        "type": "turn_metrics",
+        "turn_id": 18,
+        "ttfab_ms": 1508.4,
+        "ttfab_client_ms": 1509.7,
+        "utterance_ms": 2082.3,
+        "endpoint_wait_ms": 476.4,
+        "asr_finalize_ms": 307.7,
+        "vision_build_ms": 7.4,
+        "llm_ttft_ms": 651.1,
+        "tts_ttfb_ms": 306.2,
+        "llm_start_vs_speech_end_ms": 477.7,
+        "llm_total_ms": 724.8,
+        "speculative_hit": false,
+        "spec_attempts": 1,
+        "asr_finalize_timed_out": false,
+        "eager_endpoint": true,
+        "interrupted": false,
+        "images": 1,
+        "image_tiles": 2,
+        "image_bytes": 22213,
+        "camera_frames_in_utterance": 10,
+        "prompt_tokens": 1189,
+        "completion_tokens": 12,
+        "transcript": "What word did you see on the card before this one?",
+        "response": "The word on the card before this one was CAT.",
+        "error": null,
+        "server_ts": 834704.6162089
+      },
+      "ttfab_client_ms": 1554.6,
+      "answer": "The word on the card before this one was CAT.",
+      "correct": true,
+      "run": 0
+    }
+  ]
+}

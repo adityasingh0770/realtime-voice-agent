@@ -24,6 +24,7 @@ from typing import Callable
 
 from ..asr.base import TranscriptEvent
 from ..metrics import BargeInMetrics, MetricsLog, TurnMetrics
+from ..vision.local import local_question
 from .response import ResponseRun
 
 log = logging.getLogger("turns")
@@ -33,6 +34,10 @@ SYSTEM_PROMPT = (
     "Your words are spoken aloud, so answer in one to three short, natural sentences, "
     "and put the direct answer first. Never use lists, markdown, emojis or stage directions. "
     "Ground your answer in the camera image when the question is about what is visible; "
+    "When an image is attached, you can inspect it: count raised fingers and identify clothing "
+    "colours directly from the current image. Never claim you cannot access the camera when "
+    "an image is attached. If older frames are also attached, use the frame labelled now for "
+    "questions about the present. Recheck the new image instead of repeating an older answer. "
     "if the image does not show what is asked, say so briefly. "
     "The user's words come from speech recognition and may contain small errors."
 )
@@ -49,22 +54,34 @@ _CONTINUATION = {
 }
 
 
-# Words that suggest the question is about what the camera shows. The gate errs towards
-# attaching the image: a missed visual question costs accuracy, an extra image only tokens.
+# Camera intent needs a visual request or a reference to something in the scene.
+# Bare words such as "say", "count", "word" and "describe" also occur in ordinary
+# conversation; treating them as camera requests blocks those turns during a quota pause.
 _VISUAL = re.compile(
-    r"\b(see|seeing|saw|seen|look|looks|looking|watch|show|showing|shown|this|that|these|those|"
-    r"here|hold|holding|held|hand|hands|finger|fingers|face|wear|wearing|shirt|glasses|"
-    r"colou?rs?|red|blue|green|yellow|orange|purple|pink|black|white|grey|gray|brown|"
-    r"read|written|writing|says?|said on|sign|label|screen|camera|picture|photo|image|video|"
-    r"front|behind|background|room|desk|table|wall|count|how many|shape|size|card|paper|book|"
-    r"object|thing|item|point|pointing|left|right|up|down|arrow|number|digit|word|text|letter|"
-    r"logo|appear|appears|describe|recogni[sz]e|identify|visible|earlier|before|changed?|"
-    r"what is it|what's it|who is|am i)\b", re.I)
-_FOLLOW_UP = re.compile(r"\b(it|now|again|else|other|them|they|one)\b", re.I)
+    r"\b(camera|webcam|visible|holding|wearing|pointing)\b|"
+    r"\b(what|which)\s+(colou?rs?|shape|size)\b|"
+    r"\bhow many (fingers?|hands?|objects?|circles?|squares?)\b|\bwhat you see\b|\bhow do i look\b|"
+    r"\b(what is|what's|what are|who is|who's)\s+(it|this|that|these|those)\b|"
+    r"\b(can|do|did) you see\b|\bi\s+(just\s+)?(show|showed|showing|hold|held)\b|"
+    r"^\s*what(?:'s| has)? changed(?:\s+(since (before|earlier|then)|now))?[?.! ]*$", re.I)
+_VISUAL_REFERENCE = re.compile(
+    r"\b(this|that|these|those|here)\b|\b(in front of|behind|around) me\b|"
+    r"\b(my|your|the)\s+(current\s+)?(hands?|fingers?|face|shirt|glasses|sign|label|screen|"
+    r"picture|photo|image|video|background|room|desk|table|wall|scene|circle|squares?|"
+    r"card|paper|book|object|thing|item|arrow|logo)\b", re.I)
+_VISUAL_TASK = re.compile(
+    r"\b(what|which|who|where|how many|see|seeing|saw|seen|look|looking|watch|show|showing|"
+    r"shown|read|written|writing|says?|count|describe|recogni[sz]e|identify|changed?)\b", re.I)
+_FOLLOW_UP = re.compile(
+    r"^\s*(and\s+)?(now|again|what else|what about|how about|"
+    r"how many(?=\s*(?:(now|this time|are there)\s*)?[?.!]*$)|which one|the other one|"
+    r"(is|are|was|were|can|could|do|does|did|has|have) (it|they|one)|"
+    r"(describe|read|count|identify) (it|them))\b", re.I)
+_HISTORICAL = re.compile(r"\b(earlier|before|previous|previously|changed?|remember|ago|removed|disappeared)\b", re.I)
 
 
 def needs_vision(text: str, previous_used_vision: bool = False) -> bool:
-    if _VISUAL.search(text):
+    if _VISUAL.search(text) or (_VISUAL_REFERENCE.search(text) and _VISUAL_TASK.search(text)):
         return True
     return previous_used_vision and bool(_FOLLOW_UP.search(text))
 
@@ -145,6 +162,7 @@ class TurnManager:
         self.last_commit: dict | None = None  # {"run_id", "t", "eager"}
         self.resumable: dict | None = None    # interrupted turn that may resume if it was a false alarm
         self.last_used_vision = False
+        self.last_local_question: str | None = None
 
     # ------------------------------------------------------------------ plumbing
     def post(self, kind: str, **data) -> None:
@@ -294,6 +312,8 @@ class TurnManager:
         u = self.utt
         if u and u.paused and not u.ended and self.run is None and u.text() \
                 and u.spec_attempts < self.s.spec_max_attempts:  # cap wasted calls (rate limits)
+            if self._wants_vision(u.text()):
+                return  # reserve image tokens and inspect the final, freshest view at commit
             b = self.llm.budget
             est = self._estimate_tokens(u.text())
             # speculate only if a miss would still leave enough for the real answer; never while
@@ -366,6 +386,29 @@ class TurnManager:
         async def build_messages(text_only: bool = False) -> list[dict]:
             run = holder["run"]
             wanted = self._wants_vision(text)
+            run.requires_vision = wanted
+            ctx = await self.vision.select(since_ts=since,
+                                           current_only=not bool(_HISTORICAL.search(text))) \
+                if wanted and not text_only else None
+            local_answer = None
+            if ctx and not text_only and hasattr(self.vision, "answer_local"):
+                try:
+                    local_text = text
+                    if self.last_local_question and re.fullmatch(
+                            r"(?:and |what about |how about |how many )?(?:now|again)[?.! ]*", text.strip(), re.I):
+                        local_text = ("How many fingers am I holding up? " if self.last_local_question == "fingers"
+                                      else "What colour is my shirt? ") + text
+                    local_answer = await self.vision.answer_local(local_text, ctx.images[-1])
+                except Exception:
+                    log.exception("local camera check failed; using the VLM")
+            if local_answer:
+                run.local_answer = local_answer
+                run.vision, run.vision_used, run.degraded = ctx, True, None
+                run.t["vision_ready"] = time.perf_counter()
+                self.out.json({"type": "vision_context", "turn_id": run_id, "status": "ready",
+                               "message": "Checked the current camera frame.",
+                               "thumb": getattr(ctx, "preview_b64", "")})
+                return []  # the same response/TTS/player speaks the locally verified answer
             use_vision = wanted and not text_only
             b = self.llm.budget
             daily_wait = b.daily_blocked_s()
@@ -379,31 +422,41 @@ class TurnManager:
                 elif wait > 0.8:
                     use_vision = False
                     log.info("image skipped for run %s: token budget low (%s)", run_id, b.snapshot())
-            ctx = await self.vision.select(since_ts=since) if use_vision else None
-            run.vision = ctx
-            run.vision_used = ctx is not None
-            if wanted and not use_vision:
-                run.degraded = run.degraded or "text_only"
+            run.vision = ctx if use_vision else None
+            run.vision_used = run.vision is not None
             run.t["vision_ready"] = time.perf_counter()
             content: list[dict] = []
-            if ctx:
+            if wanted and (not use_vision or ctx is None):
+                if ctx is None:
+                    notice = "I don't have a fresh camera frame yet. Please check your camera and try again."
+                    status = "missing"
+                elif daily_wait:
+                    minutes = max(1, round(daily_wait / 60))
+                    notice = f"Camera understanding has reached its free daily limit. Please try again in about {minutes} minute{'s' if minutes != 1 else ''}."
+                    status = "limited"
+                else:
+                    seconds = max(1, round(b.seconds_until(self._estimate_tokens(text, True))))
+                    notice = f"Camera understanding is catching up. Please try again in about {seconds} second{'s' if seconds != 1 else ''}."
+                    status = "limited"
+                run.local_answer, run.degraded, run.vision_used = notice, "notice", False
+                self.out.json({"type": "vision_context", "turn_id": run_id, "status": status,
+                               "message": notice, "thumb": getattr(ctx, "preview_b64", "") if ctx else ""})
+                return []  # don't spend another request asking a text-only model to see
+            if ctx and use_vision:
                 caption = ctx.caption
-            elif wanted and not use_vision and b.daily_blocked_s():
-                mins = max(1, round(b.daily_blocked_s() / 60))
-                caption = ("You cannot see the camera right now: the free daily quota for images "
-                           f"is used up for about {mins} more minute{'s' if mins != 1 else ''}. If "
-                           "the question needs the camera, say exactly that in one short sentence "
-                           "(do not ask the user to repeat). Otherwise just answer it.")
-            elif wanted and not use_vision:
-                caption = ("The camera image could not be sent for this turn (rate limit). If the "
-                           "answer needs the camera, say in a few words that you need a moment "
-                           "and ask the user to repeat the question.")
-            elif wanted:
-                caption = "No camera image is available."
+                self.out.json({"type": "vision_context", "turn_id": run_id, "status": "ready",
+                               "message": "Looking at the current camera frame.",
+                               "thumb": getattr(ctx, "preview_b64", "")})
             else:
-                caption = "No camera image is attached for this turn."
+                # The vision gate judged this not to be a camera question. Saying "no image is
+                # attached" made the model announce "I can't see you" to greetings and to
+                # half-heard fragments, so tell it what to do instead.
+                caption = ("No camera image is attached because this did not sound like a question "
+                           "about the camera. Do not mention the camera or what you can or cannot see. "
+                           "If the words are only a fragment or unclear, briefly ask the user to "
+                           "say that again.")
             content.append({"type": "text", "text": f"{caption}\nUser said: \"{text}\""})
-            if ctx:
+            if ctx and use_vision:
                 content += [{"type": "image_url", "image_url": {"url": u}} for u in ctx.data_urls()]
             return [{"role": "system", "content": SYSTEM_PROMPT}, *self.history,
                     {"role": "user", "content": content}]
@@ -460,7 +513,15 @@ class TurnManager:
         tm.vision_used, tm.degraded = run.vision_used, run.degraded
         tm.llm_model = getattr(run, "model_used", None)
         self.last_used_vision = run.vision_used
-        if run.vision:
+        if run.vision_used:
+            self.last_local_question = local_question(run.user_text) or (
+                self.last_local_question if run.model_used == "local-vision" else None)
+        else:
+            self.last_local_question = None
+        if run.requires_vision and run.degraded == "notice" and run.local_answer is None:
+            self.out.json({"type": "vision_context", "turn_id": run.id, "status": "limited",
+                           "message": run.text, "thumb": ""})
+        if run.vision and run.vision_used:
             tm.images = len(run.vision.images)
             tm.image_tiles = len(run.vision.frame_ids)
             tm.image_bytes = run.vision.total_bytes
@@ -576,7 +637,22 @@ class TurnManager:
         self._update_audible()
 
     async def _on_reset(self) -> None:
+        if self.run:
+            self.out.interrupt(self.run.id)
+            await self._cancel_run()
+        elif self.client_playing_turn is not None:
+            self.out.interrupt(self.client_playing_turn)
+        self.resumable = None
+        self.client_playing_turn = None
+        self.last_turn_run = None
+        self.last_commit = None
+        self.utt = None
+        self._end_vad_segment()
+        self.last_used_vision = False
+        self.last_local_question = None
         self.history.clear()
+        self._update_audible()
+        self._set_state("listening")
 
     async def shutdown(self) -> None:
         if self.run:

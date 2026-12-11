@@ -1,0 +1,21 @@
+{
+  "recorded_at_utc": "2026-12-11T18:12:18.353643+00:00",
+  "python_tests": {
+    "passed": 82,
+    "warnings": 1
+  },
+  "player_tests": {
+    "passed": 5
+  },
+  "javascript_syntax": "passed",
+  "python_compileall": "passed",
+  "powershell_script_parse": "passed",
+  "new_streaming_cases": 27,
+  "new_headless_interruptions": 9,
+  "new_live_provider_calls": 0,
+  "live_webcam_acceptance": "NOT RUN",
+  "acoustic_stop_acceptance": "NOT RUN",
+  "docker_build": "NOT RUN - CLI unavailable",
+  "portal_forum_and_detailed_scorecard": "UNVERIFIED - portal content failed to load",
+  "final_release_acceptance": "PENDING"
+}

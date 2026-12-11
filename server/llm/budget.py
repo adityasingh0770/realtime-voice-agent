@@ -6,7 +6,8 @@ spend the budget and the real answer gets HTTP 429, so the agent goes silent.
 
 The budget lets the turn manager decide *before* sending a request:
   * speculate only if the budget can also cover the committed answer;
-  * attach the camera image only if it fits, else answer from text;
+  * reserve image quota for real visual answers; local checks can bypass this ledger;
+  * report exhausted image quota rather than silently stripping visual evidence;
   * after a 429, respect the provider's "try again in Xs" hint.
 
 The per-image cost is learned from the `usage` the provider returns.
@@ -16,7 +17,7 @@ from __future__ import annotations
 import re
 import time
 
-_RETRY_RE = re.compile(r"try again in\s+((?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)\s*)+)", re.I)
+_RETRY_RE = re.compile(r"(?:try again|retry) in\s+((?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)\s*)+)", re.I)
 _PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", re.I)
 _UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
 _USED_RE = re.compile(r"Used (\d+)")

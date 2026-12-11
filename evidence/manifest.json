@@ -1,0 +1,69 @@
+{
+  "note": "Curated exports from synthetic benchmark cases. Historical measurement definitions retained. Credentials/account identifiers redacted where present; no personal session metrics or camera frames included. Review before publishing.",
+  "transformations": {
+    "credential_or_account_id_redactions": 8,
+    "nonfinite_values_to_null": 0
+  },
+  "files": [
+    {
+      "file": "historical/bench-20261211-210234-mock.json",
+      "source_sha256": "3e9d7c03b5d8191dc6c7d3787359cabfdb96d506b0735cb5c7182c84913cd470",
+      "export_sha256": "c2ed2219b61b47c984385d6fa2e6f734a1c254454ab11d7b02f20e14a4e0d76f"
+    },
+    {
+      "file": "historical/bench-20261211-210433-mock.json",
+      "source_sha256": "d61a96cb5bf755a6365a7adb40957377ab004e24a3aa3c32a420159d4f1d0c20",
+      "export_sha256": "610114b0589e4f48c2bf551d3432ffd1a81da51025b667945c7d5bec77216fd3"
+    },
+    {
+      "file": "historical/bench-20261211-211622-live.json",
+      "source_sha256": "c96f7f25f3e702f9af93e2535a8a72e71d83d68a8c79b6e2980456d3ebf87309",
+      "export_sha256": "90b3b2f517c25ccaa734db8fe98709165855703bdb51614520b97eeb078791a4"
+    },
+    {
+      "file": "historical/bench-20261211-212827-live.json",
+      "source_sha256": "489c78a70813cf3927605c0d79695e71c56bfe42f52080500da740a8f761829b",
+      "export_sha256": "135a726680b77a05e8d83d8e66b3cc81187769cd0e131e0cd157b8a12a795fda"
+    },
+    {
+      "file": "historical/bench-20261211-213511-live.json",
+      "source_sha256": "0e54f17b9872a7dffd54048a994464ad2cc96586c5dfbd45409654a233b9742b",
+      "export_sha256": "5ea41a064d13e7c12ed125e1bc0ab8bccc31a54490ad26054584ea64787f9076"
+    },
+    {
+      "file": "historical/bench-20261211-214755-live.json",
+      "source_sha256": "bdf0c0576055336132f8b79e0c98702f672fb81253e41d201ec95bcf73836b4b",
+      "export_sha256": "594e4e84bd2d0b16736d2029963361393c2c334d7f0f711957ee31ddce223748"
+    },
+    {
+      "file": "historical/bench-20261211-223157-mock.json",
+      "source_sha256": "d6adc536a42a06d49740392edfd1e116222c68044a3a3db8d4548b56f9a20e48",
+      "export_sha256": "bef083b18c2556fbd247d55081bfa5d42c509931b284f6e3dc98ef32c681c8cb"
+    },
+    {
+      "file": "historical/bench-20261211-223516-mock.json",
+      "source_sha256": "0a3a8c3043b0d29afaa0ba10c989f1658701a35709f2de3cb92ac05ecfbc0963",
+      "export_sha256": "83bc7defde34d234051962f4a04785e95755945903df1d7c9643a44363d6b5e0"
+    },
+    {
+      "file": "audit-runs/bench-20261211-233336-mock.json",
+      "source_sha256": "0325a254358b228be3517725c5477efb2e51959097a4918fa57afe5df3b4f4fc",
+      "export_sha256": "1fd51d823de8fecb42ef67f9f1266764156b9b156a312b7ece58b6f1759a6a1b"
+    },
+    {
+      "file": "audit-runs/bench-20261211-233804-mock.json",
+      "source_sha256": "782a2435b69e735cf3c23e2b52857be749bafdf627018f31584a9027ad1eeb4e",
+      "export_sha256": "dec5cfaa12193605de8785770564553687bb18bccb98ac6449882e9d822c6390"
+    },
+    {
+      "file": "offline/vad_precision.json",
+      "source_sha256": "b3b07a30e775ce51354774fe8445da0ad72e57dd622c2d31051db5ac2d3de411",
+      "export_sha256": "0600050a34ffe5c547c4b7de7b0f9cc61b8387fa0a732a92898f390202e8f95a"
+    },
+    {
+      "file": "offline/vision_filter.json",
+      "source_sha256": "fcae399333f4eda62b73f4a772215145908feb26e08884c229dfe7f33abcc35c",
+      "export_sha256": "09fee5315d741e5f4c5191047c4a5c4c139abb95e3f3d51cdc82ef8147939f96"
+    }
+  ]
+}

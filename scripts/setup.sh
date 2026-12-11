@@ -5,5 +5,6 @@ python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements-dev.txt
 .venv/bin/python -m pip install --no-deps silero-vad==5.1.2
-[ -f .env ] || { cp .env.example .env; echo "Created .env - add your GROQ_API_KEY and DEEPGRAM_API_KEY"; }
+.venv/bin/python scripts/download_vision_models.py
+[ -f .env ] || { cp .env.example .env; echo "Created .env - add GEMINI_API_KEY (or GROQ_API_KEY) and DEEPGRAM_API_KEY"; }
 .venv/bin/python -m pytest -q

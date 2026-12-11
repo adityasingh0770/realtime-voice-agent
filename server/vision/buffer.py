@@ -63,6 +63,7 @@ class VisualContext:
     caption: str                        # tells the model what each image/tile is
     frame_ids: list[int] = field(default_factory=list)
     build_ms: float = 0.0
+    preview_b64: str = ""
 
     @property
     def total_bytes(self) -> int:
@@ -102,13 +103,16 @@ class VisualBuffer:
 
     # -- selection --------------------------------------------------------------
     def select(self, mode: str = "mosaic", max_images: int = 2, since_ts: float | None = None,
-               now: float | None = None) -> VisualContext | None:
+               now: float | None = None, max_age_s: float = 3.0) -> VisualContext | None:
         """Pick the images for one turn. CPU-bound (resize/encode): run in a thread."""
         t0 = time.perf_counter()
         now = time.perf_counter() if now is None else now
         if not self.keyframes and self.latest_jpeg is None:
             return None
-        start = min(since_ts if since_ts is not None else now, now - self.window_s)
+        freshest_ts = max(self.latest_ts, self.keyframes[-1].ts if self.keyframes else 0.0)
+        if now - freshest_ts > max_age_s:
+            return None  # a paused/disconnected camera must not masquerade as a current view
+        start = now - self.window_s
         frames: list[tuple[int, float, Image.Image, float]] = [
             (k.id, k.ts, k.image, k.change) for k in self.keyframes if k.ts >= start]
         if not frames and self.keyframes:  # static scene: the last keyframe is still current
@@ -116,9 +120,9 @@ class VisualBuffer:
             frames = [(k.id, k.ts, k.image, k.change)]
 
         newest_kf_ts = self.keyframes[-1].ts if self.keyframes else -1
-        if self.latest_jpeg is not None and self.latest_ts - newest_kf_ts > 0.25 and (
-                not self.keyframes or self.latest_change >= self.change_threshold * 0.5):
-            # the scene moved on since the last keyframe (e.g. still settling): use the live frame
+        if self.latest_jpeg is not None and self.latest_ts > newest_kf_ts:
+            # Current-view questions need the actual latest frame, even when a small finger
+            # movement did not pass the keyframe/scene-change threshold.
             img = _fit(Image.open(io.BytesIO(self.latest_jpeg)), self.max_side)
             frames.append((-int(self.latest_ts * 1000), self.latest_ts, img, self.latest_change))
 
@@ -146,6 +150,9 @@ class VisualBuffer:
             caption = "The image is the current camera view."
         ctx = VisualContext(images, caption, [f[0] for f in chosen],
                             (time.perf_counter() - t0) * 1000)
+        preview = newest[2].copy()
+        preview.thumbnail((200, 150))
+        ctx.preview_b64 = base64.b64encode(_encode(preview, 75)).decode()
         self._cache = (key, ctx)
         return ctx
 

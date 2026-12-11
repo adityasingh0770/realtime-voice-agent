@@ -5,3 +5,4 @@ __pycache__/
 metrics/
 bench/results/bench-*.json
 .pytest_cache/
+models/*.task

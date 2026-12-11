@@ -7,9 +7,9 @@ A run can be *speculative*: started during a short pause before we are sure
 the user has finished. Its audio is held back until `commit()`. If the user
 keeps talking, the run is cancelled and nothing was ever played.
 
-Rate limits: if the provider refuses a *committed* answer (HTTP 429), the run retries
-once without the camera image (a few hundred tokens instead of ~2,000) and, if that
-fails too, speaks a short notice. The user is never left in silence.
+Rate limits: a visual question keeps its evidence or receives an explicit notice;
+it is never silently converted into a blind text-only answer. Supported local
+camera checks use the same speech pipeline without making an LLM request.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ log = logging.getLogger("response")
 
 RATE_LIMIT_NOTICE = "Sorry, I'm being rate limited for a moment. Please ask me again in a few seconds."
 PROVIDER_ERROR_NOTICE = "Sorry, I can't reach my language model right now. Please check the API key or credit."
+VISION_LIMIT_NOTICE = "Camera understanding has reached its free limit. Please try this camera question again in a moment."
 
 
 class ResponseRun:
@@ -59,6 +60,8 @@ class ResponseRun:
         self.degraded: str | None = None  # "text_only" | "notice" when rate limits forced a fallback
         self.model_used: str | None = None  # model that produced the first text of this run
         self.vision_used = False
+        self.requires_vision = False
+        self.local_answer: str | None = None
         self._held: list[bytes] = []
         self._seq = 0
         self._tts = None
@@ -161,6 +164,10 @@ class ResponseRun:
                 self._on_finished(self)
 
     async def _llm_chunks(self, messages: list[dict]):
+        if self.local_answer is not None:
+            self.model_used = "local-vision" if self.vision_used else "local-notice"
+            yield LLMChunk(self.local_answer)
+            return
         produced = False
         try:
             async for c in self._llm.stream(messages):
@@ -180,6 +187,13 @@ class ResponseRun:
             if produced or not self.committed:
                 raise  # a speculative run just fails; the commit starts a fresh, budgeted run
             log.warning("run %s rate limited (%s); falling back", self.id, e)
+        if self.requires_vision:
+            # A text-only retry cannot count fingers or see clothing. Never silently remove
+            # the evidence and ask the model to pretend the camera is unavailable.
+            self.degraded = "notice"
+            self.vision_used = False
+            yield LLMChunk(VISION_LIMIT_NOTICE)
+            return
         if any(isinstance(m.get("content"), list) and
                any(p.get("type") == "image_url" for p in m["content"]) for m in messages):
             try:

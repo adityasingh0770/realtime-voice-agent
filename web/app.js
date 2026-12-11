@@ -14,13 +14,17 @@ const canvas = document.createElement("canvas");
 const play = {
   sources: new Set(), items: [], nextTime: 0, turn: null, turnStart: 0, playing: false,
   cancelledUpTo: 0, resumable: null,
+  lastSequence: -1,
 };
 
 function onAudio(buf) {
+  if (!ctx || buf.byteLength < 11 || (buf.byteLength - 9) % 2) return;
   const dv = new DataView(buf);
   const turn = dv.getUint32(1, true);
+  const sequence = dv.getUint32(5, true);
   if (turn <= play.cancelledUpTo) return;           // audio from an interrupted turn
   if (play.turn !== null && turn < play.turn) return; // a late chunk of an older answer: never over a newer one
+  if (play.turn === turn && sequence <= play.lastSequence) return;
   const pcm = new Int16Array(buf.slice(9));         // copy: offset 9 is not 2-byte aligned
   const ab = ctx.createBuffer(1, pcm.length, ttsRate);
   const ch = ab.getChannelData(0);
@@ -29,8 +33,10 @@ function onAudio(buf) {
   if (play.turn !== turn) {
     silenceAll();                       // never two answers at once: the newer one wins
     play.resumable = null;
+    play.lastSequence = -1;
     play.turn = turn; play.nextTime = 0; play.items = []; play.turnStart = ctx.currentTime + 0.015;
   }
+  play.lastSequence = sequence;
   schedule(ab, turn);
 }
 
@@ -83,7 +89,7 @@ function stopPlayback(turnId) {
 function resumePlayback(turnId) {
   const r = play.resumable;
   play.resumable = null;
-  if (!r || r.turn !== turnId || play.playing) return;   // never resume over another answer
+  if (!r || r.turn !== turnId || play.playing || play.turn !== turnId) return;
   play.turn = turnId; play.nextTime = 0; play.turnStart = ctx.currentTime + 0.015;
   for (const ab of r.bufs) schedule(ab, turnId);
   const el = document.querySelector(`.msg.agent[data-turn="${turnId}"]`);
@@ -113,6 +119,7 @@ function connect() {
   sock.onopen = () => {
     if (sock !== ws) return;
     retry = 500; $("conn").textContent = "connected"; $("conn").className = "badge on";
+    captureVideoFrame();
   };
   sock.onclose = (ev) => {
     if (sock !== ws) return;
@@ -139,7 +146,7 @@ function handle(m) {
   switch (m.type) {
     case "hello":   // new server session: its turn numbers start again from 1
       if (ctx) silenceAll();
-      play.turn = null; play.cancelledUpTo = 0; play.resumable = null; play.items = []; play.nextTime = 0;
+      play.turn = null; play.cancelledUpTo = 0; play.resumable = null; play.items = []; play.nextTime = 0; play.lastSequence = -1;
       ttsRate = m.config.tts_sample_rate;
       $("providers").textContent = `${m.config.providers} · ${m.llm_model}`;
       $("providers").className = "badge on";
@@ -153,7 +160,16 @@ function handle(m) {
       addMsg("agent", "This session moved to another tab or window. Click Start to use it here.");
       break;
     case "vad": $("vadBar").style.width = `${Math.round(m.p * 100)}%`;
+      $("vadBar").parentElement.setAttribute("aria-valuenow", Math.round(m.p * 100));
       $("vadBar").style.background = m.speech ? "var(--amber)" : "var(--brand)"; break;
+    case "vision_context":
+      $("visionNotice").textContent = m.message;
+      $("visionNotice").dataset.status = m.status;
+      if (m.thumb && m.status === "ready") {
+        $("seeImg").src = `data:image/jpeg;base64,${m.thumb}`;
+        $("seeBubble").hidden = !stream;
+      } else { $("seeBubble").hidden = true; }
+      break;
     case "transcript": $("interim").textContent = m.text; break;
     case "user_turn":
       $("interim").textContent = "";
@@ -190,7 +206,8 @@ function handle(m) {
       $("vsSaved").textContent = `${(100 * (1 - m.keep_ratio)).toFixed(1)}%`;
       $("vsMs").textContent = m.avg_feature_ms.toFixed(2);
       break;
-    case "error": addMsg("agent", `⚠ ${m.message}`); break;
+    case "error": $("visionNotice").textContent = m.message;
+      $("visionNotice").dataset.status = "error"; break;
   }
 }
 
@@ -241,7 +258,7 @@ let timerInt = null, timerStart = 0;
 function setRunning(on) {
   const b = $("startBtn");
   b.classList.toggle("running", on);
-  b.querySelector(".rec-label").textContent = on ? "End" : "Start";
+  b.querySelector(".rec-label").textContent = on ? "End Conversation" : "Start Conversation";
   b.setAttribute("aria-label", on ? "End conversation" : "Start conversation");
   $("stage").classList.toggle("live", on);
   $("timer").hidden = !on;
@@ -254,6 +271,7 @@ function setRunning(on) {
     }, 1000);
   } else {
     $("seeBubble").hidden = true;
+    $("visionNotice").textContent = "Start a conversation to share your camera and microphone.";
   }
 }
 function scrollLog() { $("log").scrollTop = $("log").scrollHeight; }
@@ -273,8 +291,6 @@ function addMsg(who, text) {
 function addKeyframe(k) {
   const d = document.createElement("div");
   d.className = "kf";
-  $("seeImg").src = `data:image/jpeg;base64,${k.thumb}`;   // the round "agent's view" bubble
-  $("seeBubble").hidden = !stream;
   const none = document.querySelector(".kf-empty");
   if (none) none.remove();
   d.innerHTML = `<img src="data:image/jpeg;base64,${k.thumb}"/>#${k.id} ${k.reason}`;
@@ -289,7 +305,9 @@ async function start() {
   if (starting || stream) return;      // a second click while starting must not start a second agent
   starting = true; replaced = false;
   $("startBtn").disabled = true;
-  try { await startInner(); } finally { starting = false; $("startBtn").disabled = false; }
+  try { await startInner(); }
+  catch (e) { stop(); throw e; }
+  finally { starting = false; $("startBtn").disabled = false; }
 }
 
 async function startInner() {
@@ -298,7 +316,9 @@ async function startInner() {
     video: { width: { ideal: 640 }, height: { ideal: 480 } },
   });
   $("video").srcObject = stream;
+  $("video").onloadeddata = captureVideoFrame;
   ctx = new AudioContext({ latencyHint: "interactive" });
+  await ctx.resume();
   await ctx.audioWorklet.addModule("/static/capture-worklet.js");
   const src = ctx.createMediaStreamSource(stream);
   captureNode = new AudioWorkletNode(ctx, "capture-processor");
@@ -309,20 +329,28 @@ async function startInner() {
   pingTimer = setInterval(() => send({ type: "ping", client_ts: performance.now() }), 2000);
   setRunning(true);
   setPill("listening");
+  $("visionNotice").textContent = "Camera is on. Show your hand or an object and ask a question.";
+  $("visionNotice").dataset.status = "ready";
+}
+
+function captureVideoFrame() {
+  const video = $("video"), socket = ws, activeStream = stream;
+  if (!socket || socket.readyState !== 1 || !activeStream || !video.videoWidth) return;
+  if (socket.bufferedAmount > 256 * 1024) return;
+  canvas.width = 640; canvas.height = Math.round(640 * video.videoHeight / video.videoWidth);
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  canvas.toBlob(async (blob) => {
+    if (!blob) return;
+    const data = await blob.arrayBuffer();
+    if (ws === socket && stream === activeStream) sendBinary(VIDEO_IN, data);
+  }, "image/jpeg", 0.85);
 }
 
 function startVideo() {
   clearInterval(videoTimer);
   const fps = Number($("fps").value);
-  const video = $("video");
-  videoTimer = setInterval(() => {
-    if (!ws || ws.readyState !== 1 || !video.videoWidth) return;
-    if (ws.bufferedAmount > 256 * 1024) return;   // client-side backpressure: skip frames, never audio
-    const w = 640, h = Math.round(640 * video.videoHeight / video.videoWidth);
-    canvas.width = w; canvas.height = h;
-    canvas.getContext("2d").drawImage(video, 0, 0, w, h);
-    canvas.toBlob((b) => b && b.arrayBuffer().then((buf) => sendBinary(VIDEO_IN, buf)), "image/jpeg", 0.7);
-  }, 1000 / fps);
+  videoTimer = setInterval(captureVideoFrame, 1000 / fps);
+  captureVideoFrame();
 }
 
 function stop() {
@@ -330,19 +358,36 @@ function stop() {
   clearInterval(pingTimer);
   clearTimeout(reconnectTimer);
   if (ctx) silenceAll();
+  if (captureNode) { captureNode.port.onmessage = null; captureNode.disconnect(); captureNode = null; }
   if (stream) stream.getTracks().forEach((t) => t.stop());
   if (ctx) ctx.close();
   const w = ws;
   stream = ctx = ws = null;
+  $("video").srcObject = null;
+  $("video").onloadeddata = null;
   if (w) { w.onclose = w.onmessage = null; if (w.readyState <= 1) w.close(); }
   $("conn").textContent = replaced ? "open in another tab" : "disconnected"; $("conn").className = "badge off";
   setRunning(false);
   setPill("idle");
 }
 
-$("startBtn").onclick = () => (stream ? stop() : start().catch((e) => alert(`Could not start: ${e.message}`)));
+$("startBtn").onclick = () => (stream ? stop() : start().catch((e) => {
+  $("visionNotice").textContent = `Could not start: ${e.message}`;
+  $("visionNotice").dataset.status = "error";
+}));
 $("visionMode").onchange = (e) => send({ type: "set", vision_mode: e.target.value });
 $("fps").onchange = () => stream && startVideo();
-$("resetBtn").onclick = () => { send({ type: "reset" }); $("log").innerHTML = ""; agentEl = null; };
+$("resetBtn").onclick = () => {
+  if (ctx) stopPlayback(play.turn);
+  play.resumable = null;
+  send({ type: "reset" }); $("log").innerHTML = ""; $("interim").textContent = "";
+  $("seeBubble").hidden = true; agentEl = null;
+};
+$("detailsToggle").onclick = () => {
+  $("sessionDetails").open = !$("sessionDetails").open;
+  if ($("sessionDetails").open) $("sessionDetails").scrollIntoView({ block: "nearest", behavior: "auto" });
+};
+$("sessionDetails").ontoggle = () => $("detailsToggle").setAttribute("aria-expanded", $("sessionDetails").open);
+window.addEventListener("pagehide", stop);
 
 setPill("idle");

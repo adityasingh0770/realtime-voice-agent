@@ -1,0 +1,40 @@
+TAP version 13
+# Subtest: duplicate audio packets cannot create a second voice
+ok 1 - duplicate audio packets cannot create a second voice
+  ---
+  duration_ms: 4.7555
+  type: 'test'
+  ...
+# Subtest: a new response stops old audio and ignores late old chunks
+ok 2 - a new response stops old audio and ignores late old chunks
+  ---
+  duration_ms: 3.9051
+  type: 'test'
+  ...
+# Subtest: interrupted responses cannot play late packets
+ok 3 - interrupted responses cannot play late packets
+  ---
+  duration_ms: 1.1744
+  type: 'test'
+  ...
+# Subtest: chunks of one response are scheduled consecutively
+ok 4 - chunks of one response are scheduled consecutively
+  ---
+  duration_ms: 1.2382
+  type: 'test'
+  ...
+# Subtest: an old false-interruption resume cannot replace a newer completed answer
+ok 5 - an old false-interruption resume cannot replace a newer completed answer
+  ---
+  duration_ms: 1.02
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 111.543

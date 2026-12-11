@@ -28,15 +28,20 @@ def _env(name: str, default, cast=str):
 class Settings:
     # --- providers -------------------------------------------------------
     providers: str  # "live" | "mock"
-    llm_provider: str  # "groq" | "openai" | "groq+openai" (Groq first, OpenAI when Groq is limited)
+    llm_provider: str  # "gemini" | "groq" | "openai" or an explicit primary+backup pair
     groq_api_key: str
     openai_api_key: str
+    gemini_api_key: str
     deepgram_api_key: str
     groq_model: str
     groq_reasoning_effort: str  # "none" disables Qwen3 thinking; "" to omit the field
     openai_model: str
     openai_reasoning_effort: str  # only for reasoning models ("minimal"/"none"); "" omits it
     openai_input_tpm: int  # 0 = no client-side budget (paid tiers have large limits)
+    gemini_model: str
+    gemini_reasoning_effort: str
+    gemini_input_tpm: int  # optional local cap; Google still enforces project quotas
+    gemini_max_tokens: int  # includes the model's thinking tokens
     llm_max_tokens: int
     llm_temperature: float
     deepgram_stt_model: str
@@ -81,36 +86,41 @@ class Settings:
 
     def public(self) -> dict:
         d = asdict(self)
-        d.pop("groq_api_key")
-        d.pop("openai_api_key")
-        d.pop("deepgram_api_key")
-        return d
+        return {name: value for name, value in d.items() if not name.endswith("_api_key")}
 
 
 def load_settings() -> Settings:
     groq_key = _env("GROQ_API_KEY", "")
     openai_key = _env("OPENAI_API_KEY", "")
+    gemini_key = _env("GEMINI_API_KEY", "")
     dg_key = _env("DEEPGRAM_API_KEY", "")
     llm_provider = _env("LLM_PROVIDER", "auto").lower()
-    if llm_provider == "auto":  # use every LLM key present; Groq first (fastest first token)
-        llm_provider = "+".join(n for n, k in (("groq", groq_key), ("openai", openai_key)) if k) or "groq"
+    if llm_provider == "auto":
+        # A Gemini key opts into the free-tier replacement. Paid fallbacks remain explicit.
+        llm_provider = ("gemini" if gemini_key else
+                        "+".join(n for n, k in (("groq", groq_key), ("openai", openai_key)) if k) or "groq")
     providers = _env("PROVIDERS", "auto").lower()
     if providers == "auto":
-        providers = "live" if ((groq_key or openai_key) and dg_key) else "mock"
+        providers = "live" if ((gemini_key or groq_key or openai_key) and dg_key) else "mock"
         if providers == "mock":
-            log.warning("an LLM key (GROQ_API_KEY / OPENAI_API_KEY) or DEEPGRAM_API_KEY is missing: "
+            log.warning("an LLM key (GEMINI_API_KEY / GROQ_API_KEY / OPENAI_API_KEY) or DEEPGRAM_API_KEY is missing: "
                         "running with MOCK providers")
     return Settings(
         providers=providers,
         llm_provider=llm_provider,
         groq_api_key=groq_key,
         openai_api_key=openai_key,
+        gemini_api_key=gemini_key,
         deepgram_api_key=dg_key,
         groq_model=_env("GROQ_MODEL", "qwen/qwen3.8-27b"),
         groq_reasoning_effort=_env("GROQ_REASONING_EFFORT", "none"),
         openai_model=_env("OPENAI_MODEL", "gpt-4.1-mini"),
         openai_reasoning_effort=_env("OPENAI_REASONING_EFFORT", ""),
         openai_input_tpm=_env("OPENAI_INPUT_TPM", 0, int),
+        gemini_model=_env("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        gemini_reasoning_effort=_env("GEMINI_REASONING_EFFORT", "minimal"),
+        gemini_input_tpm=_env("GEMINI_INPUT_TPM", 0, int),
+        gemini_max_tokens=_env("GEMINI_MAX_TOKENS", 1024, int),
         llm_max_tokens=_env("LLM_MAX_TOKENS", 150, int),
         llm_temperature=_env("LLM_TEMPERATURE", 0.4, float),
         deepgram_stt_model=_env("DEEPGRAM_STT_MODEL", "nova-3"),
@@ -134,7 +144,8 @@ def load_settings() -> Settings:
         bargein_threshold=_env("BARGEIN_THRESHOLD", 0.7, float),
         bargein_ms=_env("BARGEIN_MS", 96, int),
         asr_finalize_timeout_ms=_env("ASR_FINALIZE_TIMEOUT_MS", 500, int),
-        spec_max_attempts=_env("SPEC_MAX_ATTEMPTS", 3, int),
+        spec_max_attempts=_env("SPEC_MAX_ATTEMPTS", 0 if providers == "live" and
+                               llm_provider.split("+")[0] == "gemini" else 3, int),
         continuation_window_s=_env("CONTINUATION_WINDOW_S", 1.5, float),
         false_interrupt_window_s=_env("FALSE_INTERRUPT_WINDOW_S", 3.0, float),
         vision_mode=_env("VISION_MODE", "mosaic"),

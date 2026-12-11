@@ -12,10 +12,12 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
+from pathlib import Path
 
 from ..config import Settings
 from .buffer import Keyframe, VisualBuffer, VisualContext
 from .keyframes import KeyframeSelector, compute_features
+from .local import LocalVision
 
 log = logging.getLogger("vision")
 
@@ -33,6 +35,8 @@ class VisionService:
         self._on_keyframe = on_keyframe
         self._q: asyncio.Queue[tuple[bytes, float]] = asyncio.Queue(maxsize=2)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vision")
+        self.local = LocalVision(Path(__file__).resolve().parents[2] / "models")
+        self._warm_local = s.providers == "live"
 
     @property
     def stats(self):
@@ -46,6 +50,8 @@ class VisionService:
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
+        if self._warm_local:
+            await loop.run_in_executor(self._pool, self.local.warmup)
         while True:
             jpeg, ts = await self._q.get()
             try:
@@ -64,10 +70,16 @@ class VisionService:
         self.buffer.set_latest(jpeg, ts, 0.0 if d.keep else d.change)
         return [self.buffer.add_keyframe(k.payload, k.ts, k.reason, k.change) for k in d.kept]
 
-    async def select(self, since_ts: float | None) -> VisualContext | None:
+    async def select(self, since_ts: float | None, current_only: bool = False) -> VisualContext | None:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._pool, lambda: self.buffer.select(
-            self.mode, self.max_images, since_ts))
+            "latest" if current_only else self.mode, self.max_images, since_ts))
+
+    async def answer_local(self, text: str, jpeg: bytes) -> str | None:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._pool, self.local.answer, text, jpeg)
 
     def close(self) -> None:
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        # The finalizer is queued behind in-flight detection, on the detector's own worker.
+        self._pool.submit(self.local.close)
+        self._pool.shutdown(wait=False)

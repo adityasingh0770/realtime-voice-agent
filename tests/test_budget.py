@@ -8,7 +8,7 @@ import pytest
 from server.asr.base import TranscriptEvent
 from server.llm.budget import TokenBudget, parse_provider_used, parse_retry_after
 from server.llm.mock import MockLLM
-from server.pipeline.response import RATE_LIMIT_NOTICE
+from server.pipeline.response import VISION_LIMIT_NOTICE
 from server.pipeline.turn_manager import needs_vision
 from tests.test_pipeline import FakeOut, make_tm, wait_for
 
@@ -58,7 +58,7 @@ def test_vision_gate():
 class CtxVision:
     stats = SimpleNamespace(frames_in=0)
 
-    async def select(self, since_ts):
+    async def select(self, since_ts, current_only=False):
         return SimpleNamespace(caption="Camera view (now).", images=[b"x"], frame_ids=[1],
                                total_bytes=1, build_ms=0.1, data_urls=lambda: ["data:image/jpeg;base64,AA"])
 
@@ -71,7 +71,7 @@ async def _turn(tm, text):
 
 
 @pytest.mark.asyncio
-async def test_low_budget_answers_text_only(tmp_path):
+async def test_low_budget_visual_question_does_not_make_a_blind_text_request(tmp_path):
     llm = MockLLM(ttft_ms=5, tokens_per_s=2000, budget=TokenBudget(7000, safety=1.0))
     llm.budget.spend(6500)                          # e.g. used up by earlier turns
     tm, out = make_tm(tmp_path, llm=llm)
@@ -80,8 +80,9 @@ async def test_low_budget_answers_text_only(tmp_path):
     await _turn(tm, "What colour is the circle?")
     await wait_for(lambda: "turn_metrics" in out.types())
     rec = next(m for m in out.msgs if m["type"] == "turn_metrics")
-    assert llm.requests == [0]                      # the image was dropped, the user still got an answer
-    assert rec["degraded"] == "text_only" and rec["vision_used"] is False
+    assert llm.requests == []                       # don't spend tokens asking a blind model to see
+    assert rec["degraded"] == "notice" and rec["vision_used"] is False
+    assert "catching up" in rec["response"] and out.audio_frames
     task.cancel()
 
 
@@ -98,7 +99,7 @@ async def test_provider_429_falls_back_then_speaks_notice(tmp_path):
     assert rec["degraded"] == "notice"
     assert out.audio_frames                         # the notice was spoken, not silence
     text = "".join(m.get("delta", "") for m in out.msgs if m["type"] == "assistant_delta")
-    assert RATE_LIMIT_NOTICE in text
+    assert VISION_LIMIT_NOTICE in text
     assert tm.history == []                         # the apology is not kept as conversation
     task.cancel()
 
@@ -139,7 +140,7 @@ async def test_daily_limit_stops_images_and_says_why(tmp_path):
     task = asyncio.create_task(tm.loop())
     await _turn(tm, "What colour is this phone?")
     await wait_for(lambda: "turn_metrics" in out.types())
-    assert llm.requests == [0]                      # no image request is wasted
-    assert "daily quota" in seen[0] and "10 more minutes" in seen[0]
-    assert "repeat" not in seen[0].split("(do not")[0]
+    assert llm.requests == [] and seen == []         # no image or text request is wasted
+    notice = "".join(m.get("delta", "") for m in out.msgs if m["type"] == "assistant_delta")
+    assert "free daily limit" in notice and "10 minutes" in notice
     task.cancel()

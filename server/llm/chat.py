@@ -120,7 +120,7 @@ class ChatCompletionsLLM:
                             continue
                     if r.status_code == 429:
                         raise self._on_429(body, r.headers.get("retry-after"))
-                    if r.status_code in (401, 403, 404):
+                    if r.status_code in (400, 401, 403, 404):
                         raise ProviderError(f"{self.name} HTTP {r.status_code}: {body[:300]}")
                     raise RuntimeError(f"{self.name} HTTP {r.status_code}: {body[:400]}")
                 async for line in r.aiter_lines():
