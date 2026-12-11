@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, load_settings
 from .llm.budget import TokenBudget
+from .llm.diagnostics import configuration_warnings, provider_status
 from .metrics import summarize
 from .session import Session
 
@@ -45,8 +46,9 @@ def build_providers(s: Settings):
 
 
 def build_llm(s: Settings):
-    """One provider, or Groq first with OpenAI taking over whenever Groq is rate limited."""
+    """One provider, or an explicitly selected primary and backup."""
     from .llm.fallback import FallbackLLM
+    from .llm.gemini import GeminiLLM
     from .llm.groq import GroqLLM
     from .llm.openai import OpenAILLM
 
@@ -58,11 +60,22 @@ def build_llm(s: Settings):
         return OpenAILLM(s.openai_api_key, s.openai_model, s.llm_max_tokens, s.llm_temperature,
                          s.openai_reasoning_effort, budget=TokenBudget(s.openai_input_tpm, 300))
 
+    def gemini():
+        return GeminiLLM(s.gemini_api_key, s.gemini_model, s.gemini_max_tokens,
+                         s.llm_temperature, s.gemini_reasoning_effort,
+                         budget=TokenBudget(s.gemini_input_tpm, 1024))
+
     names = [n for n in s.llm_provider.split("+") if n]
-    made = {"groq": groq, "openai": openai}
+    made = {"gemini": gemini, "groq": groq, "openai": openai}
     unknown = [n for n in names if n not in made]
-    if unknown or not names:
-        raise ValueError(f"LLM_PROVIDER must be groq, openai or groq+openai (got {s.llm_provider!r})")
+    if unknown or not names or len(names) > 2 or len(set(names)) != len(names):
+        raise ValueError("LLM_PROVIDER must be gemini, groq, openai, or a primary+backup pair "
+                         f"of two different providers (got {s.llm_provider!r})")
+    keys = {"gemini": s.gemini_api_key, "groq": s.groq_api_key, "openai": s.openai_api_key}
+    missing = [f"{n.upper()}_API_KEY" for n in names if not keys[n]]
+    if missing:
+        raise ValueError(f"LLM_PROVIDER={s.llm_provider} requires {' and '.join(missing)}. "
+                         "Add the missing key in .env, or select a configured provider.")
     llms = [made[n]() for n in names]
     return llms[0] if len(llms) == 1 else FallbackLLM(llms[0], llms[1])
 
@@ -74,6 +87,8 @@ async def lifespan(app: FastAPI):
     app.state.providers = build_providers(s)
     log.info("providers=%s llm=%s vision_mode=%s", s.providers,
              getattr(app.state.providers[0], "model", "?"), s.vision_mode)
+    for warning in configuration_warnings(s):
+        log.warning("%s", warning)
     yield
     llm, tts, _ = app.state.providers
     await llm.aclose()
@@ -92,7 +107,9 @@ async def index():
 @app.get("/api/health")
 async def health():
     s: Settings = app.state.settings
-    return {"ok": True, "providers": s.providers, "model": getattr(app.state.providers[0], "model", "?")}
+    llm = app.state.providers[0]
+    return {"ok": True, "providers": s.providers, "model": getattr(llm, "model", "?"),
+            "llm": provider_status(s, llm)}
 
 
 @app.get("/api/metrics/summary")

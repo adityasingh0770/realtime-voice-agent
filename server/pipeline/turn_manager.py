@@ -49,22 +49,33 @@ _CONTINUATION = {
 }
 
 
-# Words that suggest the question is about what the camera shows. The gate errs towards
-# attaching the image: a missed visual question costs accuracy, an extra image only tokens.
+# Camera intent needs a visual request or a reference to something in the scene.
+# Bare words such as "say", "count", "word" and "describe" also occur in ordinary
+# conversation; treating them as camera requests blocks those turns during a quota pause.
 _VISUAL = re.compile(
-    r"\b(see|seeing|saw|seen|look|looks|looking|watch|show|showing|shown|this|that|these|those|"
-    r"here|hold|holding|held|hand|hands|finger|fingers|face|wear|wearing|shirt|glasses|"
-    r"colou?rs?|red|blue|green|yellow|orange|purple|pink|black|white|grey|gray|brown|"
-    r"read|written|writing|says?|said on|sign|label|screen|camera|picture|photo|image|video|"
-    r"front|behind|background|room|desk|table|wall|count|how many|shape|size|card|paper|book|"
-    r"object|thing|item|point|pointing|left|right|up|down|arrow|number|digit|word|text|letter|"
-    r"logo|appear|appears|describe|recogni[sz]e|identify|visible|earlier|before|changed?|"
-    r"what is it|what's it|who is|am i)\b", re.I)
-_FOLLOW_UP = re.compile(r"\b(it|now|again|else|other|them|they|one)\b", re.I)
+    r"\b(camera|webcam|visible|holding|wearing|pointing)\b|"
+    r"\b(what|which)\s+(colou?rs?|shape|size)\b|"
+    r"\bhow many (fingers?|hands?|objects?|circles?|squares?)\b|\bwhat you see\b|\bhow do i look\b|"
+    r"\b(what is|what's|what are|who is|who's)\s+(it|this|that|these|those)\b|"
+    r"\b(can|do|did) you see\b|\bi\s+(just\s+)?(show|showed|showing|hold|held)\b|"
+    r"^\s*what(?:'s| has)? changed(?:\s+(since (before|earlier|then)|now))?[?.! ]*$", re.I)
+_VISUAL_REFERENCE = re.compile(
+    r"\b(this|that|these|those|here)\b|\b(in front of|behind|around) me\b|"
+    r"\b(my|your|the)\s+(current\s+)?(hands?|fingers?|face|shirt|glasses|sign|label|screen|"
+    r"picture|photo|image|video|background|room|desk|table|wall|scene|circle|squares?|"
+    r"card|paper|book|object|thing|item|arrow|logo)\b", re.I)
+_VISUAL_TASK = re.compile(
+    r"\b(what|which|who|where|how many|see|seeing|saw|seen|look|looking|watch|show|showing|"
+    r"shown|read|written|writing|says?|count|describe|recogni[sz]e|identify|changed?)\b", re.I)
+_FOLLOW_UP = re.compile(
+    r"^\s*(and\s+)?(now|again|what else|what about|how about|"
+    r"how many(?=\s*(?:(now|this time|are there)\s*)?[?.!]*$)|which one|the other one|"
+    r"(is|are|was|were|can|could|do|does|did|has|have) (it|they|one)|"
+    r"(describe|read|count|identify) (it|them))\b", re.I)
 
 
 def needs_vision(text: str, previous_used_vision: bool = False) -> bool:
-    if _VISUAL.search(text):
+    if _VISUAL.search(text) or (_VISUAL_REFERENCE.search(text) and _VISUAL_TASK.search(text)):
         return True
     return previous_used_vision and bool(_FOLLOW_UP.search(text))
 

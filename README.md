@@ -5,7 +5,7 @@ same time**, reasons over both with a vision-language model, and **talks back wi
 speech**. You can **interrupt it at any moment**.
 
 - **Event-driven pipeline** in one Python process: FastAPI WebSocket → Silero VAD → Deepgram
-  streaming ASR → keyframe-filtered vision → Groq VLM (Qwen-VL) → Deepgram Aura streaming TTS.
+  streaming ASR → keyframe-filtered vision → Gemini / Groq / OpenAI VLM → Deepgram Aura streaming TTS.
 - **Low time-to-first-audio** comes from speculative generation during the user's pause,
   semantic eager endpointing, warm connections and sentence-level TTS streaming.
 - **Barge-in**: generation and playback are cancelled within milliseconds of detection.
@@ -19,6 +19,13 @@ The design, the experiments and the results are in **[REPORT.md](REPORT.md)**.
 
 ## Quick start
 
+**Replace Groq with Gemini:** add `GEMINI_API_KEY` and set `LLM_PROVIDER=gemini`
+in your local `.env`, keep the Deepgram key, then restart. The default model is
+`gemini-3.5-flash-lite`; it supports camera images and streaming text on an eligible
+free-tier project. See [Gemini setup](docs/GEMINI_SETUP.md) for key creation,
+configuration, quotas and verification. When `LLM_PROVIDER=auto`, a configured
+Gemini key selects Gemini alone, with no automatic paid fallback.
+
 Requirements: Python 3.11+ and a browser (Chrome or Edge). No GPU is needed: all model
 inference runs either on the CPU (VAD, frame filtering) or in the cloud (ASR, VLM, TTS).
 
@@ -29,15 +36,16 @@ inference runs either on the CPU (VAD, frame filtering) or in the cloud (ASR, VL
 sh scripts/setup.sh             # Linux / macOS
 ```
 
-Put two free API keys in `.env` (created from `.env.example`):
+Put `GEMINI_API_KEY` and `DEEPGRAM_API_KEY` in `.env` (created from `.env.example`), using an eligible free-tier project:
 
 | key | where | used for |
 |---|---|---|
+| `GEMINI_API_KEY` | https://aistudio.google.com/api-keys | Gemini replacement for reasoning and camera understanding (`gemini-3.5-flash-lite`) |
 | `GROQ_API_KEY` | https://console.groq.com/keys | vision-language model (`qwen/qwen3.8-27b`) |
 | `DEEPGRAM_API_KEY` | https://console.deepgram.com | streaming speech-to-text (`nova-3`) and TTS (`aura-2`) |
 | `OPENAI_API_KEY` *(optional)* | https://platform.openai.com/api-keys | backup or main vision-language model (`gpt-4.1-mini`), much larger limits |
 
-With both LLM keys set, Groq answers first (fastest first token) and OpenAI takes over the
+Without a Gemini key, configuring both Groq and OpenAI tries Groq first and OpenAI takes over the
 moment Groq is rate limited, so the user hears an answer instead of an apology.
 
 ```powershell
@@ -177,7 +185,7 @@ Start the server, then (`--url ws://127.0.0.1:8000/ws` by default):
 ```powershell
 .\.venv\Scripts\python -m pytest -q
 ```
-There are 38 tests:
+The test suite covers:
 - chunker and think-tag filtering;
 - LLM clients against a fake HTTP server: streaming, rejected fields, daily vs per-minute
   limits, no-credit errors, Groq → OpenAI failover;
@@ -197,8 +205,12 @@ Every latency and quality knob is an environment variable; see `.env.example` an
 | `VAD_EAGER_MS` / `VAD_END_MS` | 256 / 480 | silence before committing a complete-looking / any turn |
 | `BARGEIN_THRESHOLD` / `BARGEIN_MS` | 0.7 / 96 | how sure and how long user speech must be to interrupt |
 | `VISION_MODE` | mosaic | `mosaic` (N frames in 1 image), `multi` (N images), `latest` |
-| `SPEC_MAX_ATTEMPTS` | 3 | cap on speculative LLM calls per turn (rate limits) |
-| `LLM_PROVIDER` | auto | `auto` (every LLM key present, Groq first), `groq`, `openai`, `groq+openai` |
+| `SPEC_MAX_ATTEMPTS` | 0 for live Gemini; 3 otherwise | cap on speculative LLM calls per turn (rate limits) |
+| `LLM_PROVIDER` | auto | Gemini alone when its key is configured; otherwise existing Groq/OpenAI selection. Explicit `gemini`, `groq`, `openai`, or a primary+backup pair |
+| `GEMINI_MODEL` | gemini-3.5-flash-lite | Gemini image input and streaming text model |
+| `GEMINI_REASONING_EFFORT` | minimal | near-off thinking for short voice answers |
+| `GEMINI_MAX_TOKENS` | 1024 | combined output/thinking token cap |
+| `GEMINI_INPUT_TPM` | 0 | optional local Gemini token cap; does not remove Google's project quotas |
 | `GROQ_MODEL` | qwen/qwen3.8-27b | any Groq vision model |
 | `OPENAI_MODEL` | gpt-4.1-mini | any OpenAI vision model; images are sent with `detail=low` |
 | `DEEPGRAM_HOST` | api.deepgram.com | `api.eu.deepgram.com` was ~200 ms faster for ASR finalize from India |
@@ -242,7 +254,7 @@ tests/                 pytest suite
   faster than the US one. REPORT.md §6 has the measured live numbers.
 - On Groq's free tier alone the agent can answer about three image questions per minute and
   runs out of daily quota after roughly 100 image questions. Beyond that it answers without
-  the image or says it is rate limited; adding an OpenAI key removes this limit.
+  the image or says it is rate limited; an explicitly configured backup can help, but every provider still has its own limits. Gemini also has free-tier project quotas.
 - The semantic endpoint check is a text heuristic (punctuation + continuation words). An
   audio-based end-of-turn model such as Pipecat's Smart Turn v3 would be the next step.
 - Benchmark speech is synthetic (TTS voices), and the scenes are synthetic shapes with exact

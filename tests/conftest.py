@@ -6,3 +6,4 @@ import pytest
 def _offline(monkeypatch):
     monkeypatch.setenv("PROVIDERS", "mock")
     monkeypatch.setenv("LLM_INPUT_TPM", "0")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
