@@ -153,16 +153,20 @@ function handle(m) {
       addMsg("agent", "This session moved to another tab or window. Click Start to use it here.");
       break;
     case "vad": $("vadBar").style.width = `${Math.round(m.p * 100)}%`;
-      $("vadBar").style.background = m.speech ? "var(--warn)" : "var(--ok)"; break;
+      $("vadBar").style.background = m.speech ? "var(--amber)" : "var(--brand)"; break;
     case "transcript": $("interim").textContent = m.text; break;
     case "user_turn":
       $("interim").textContent = "";
       addMsg("user", m.text);
       agentEl = addMsg("agent", "");
       agentEl.dataset.turn = m.turn_id;
+      agentEl.classList.add("pending");
       break;
     case "assistant_delta":
-      if (agentEl && agentEl.dataset.turn == m.turn_id) agentEl.firstChild.textContent += m.delta;
+      if (agentEl && agentEl.dataset.turn == m.turn_id) {
+        agentEl.classList.remove("pending");
+        agentEl.firstChild.textContent += m.delta;
+      }
       scrollLog();
       break;
     case "interrupt": stopPlayback(m.turn_id); break;
@@ -192,7 +196,10 @@ function handle(m) {
 
 function onTurnMetrics(m) {
   turns.push(m);
-  if (m.ttfab_ms != null) $("lastTtfab").textContent = Math.round(m.ttfab_ms);
+  if (m.ttfab_ms != null) {
+    $("lastTtfab").textContent = Math.round(m.ttfab_ms);
+    $("lastTtfab").parentElement.classList.toggle("good", m.ttfab_ms < 500);
+  }
   const vals = turns.map((t) => t.ttfab_ms).filter((v) => v != null).sort((a, b) => a - b);
   const q = (p) => vals[Math.min(vals.length - 1, Math.floor(p * (vals.length - 1) + 0.5))];
   if (vals.length) {
@@ -215,7 +222,8 @@ function onTurnMetrics(m) {
   const meta = document.querySelector(`.msg.agent[data-turn="${m.turn_id}"] .meta`);
   if (meta) meta.textContent = `TTFAB ${m.ttfab_ms} ms · LLM ${m.llm_ttft_ms} ms · TTS ${m.tts_ttfb_ms} ms` +
     `${m.speculative_hit ? " · speculative ✓" : ""}${head != null && head < 0 ? ` (LLM started ${-Math.round(head)} ms before end of speech)` : ""}` +
-    ` · ${m.images} img${m.prompt_tokens ? ` · ${m.prompt_tokens} prompt tok` : ""}`;
+    ` · ${m.images} img${m.prompt_tokens ? ` · ${m.prompt_tokens} prompt tok` : ""}` +
+    `${m.llm_model ? ` · ${m.llm_model}` : ""}${m.degraded ? ` · ${m.degraded.replace("_", " ")}` : ""}`;
   void total;
 }
 
@@ -225,9 +233,33 @@ function markInterrupted(turnId) {
 }
 
 // ---------------------------------------------------------------- UI helpers
-function setPill(state) { const p = $("statePill"); p.textContent = state.replace("_", " "); p.className = `pill ${state}`; }
+const STATE_LABEL = { idle: "Ready", listening: "Listening", user_speaking: "You're speaking",
+  thinking: "Thinking", speaking: "Speaking" };
+function setPill(state) { const p = $("statePill"); p.textContent = STATE_LABEL[state] || state; p.className = `pill ${state}`; }
+
+let timerInt = null, timerStart = 0;
+function setRunning(on) {
+  const b = $("startBtn");
+  b.classList.toggle("running", on);
+  b.querySelector(".rec-label").textContent = on ? "End" : "Start";
+  b.setAttribute("aria-label", on ? "End conversation" : "Start conversation");
+  $("stage").classList.toggle("live", on);
+  $("timer").hidden = !on;
+  clearInterval(timerInt);
+  if (on) {
+    timerStart = Date.now(); $("timerText").textContent = "00:00";
+    timerInt = setInterval(() => {
+      const t = Math.floor((Date.now() - timerStart) / 1000);
+      $("timerText").textContent = `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+    }, 1000);
+  } else {
+    $("seeBubble").hidden = true;
+  }
+}
 function scrollLog() { $("log").scrollTop = $("log").scrollHeight; }
 function addMsg(who, text) {
+  const empty = $("logEmpty");
+  if (empty) empty.remove();
   const el = document.createElement("div");
   el.className = `msg ${who}`;
   el.appendChild(document.createTextNode(text));
@@ -241,9 +273,14 @@ function addMsg(who, text) {
 function addKeyframe(k) {
   const d = document.createElement("div");
   d.className = "kf";
+  $("seeImg").src = `data:image/jpeg;base64,${k.thumb}`;   // the round "agent's view" bubble
+  $("seeBubble").hidden = !stream;
+  const none = document.querySelector(".kf-empty");
+  if (none) none.remove();
   d.innerHTML = `<img src="data:image/jpeg;base64,${k.thumb}"/>#${k.id} ${k.reason}`;
   const box = $("keyframes");
   box.prepend(d);
+  box.scrollLeft = 0;   // newest first, keep it in view
   while (box.children.length > 8) box.lastChild.remove();
 }
 
@@ -270,7 +307,7 @@ async function startInner() {
   connect();
   startVideo();
   pingTimer = setInterval(() => send({ type: "ping", client_ts: performance.now() }), 2000);
-  $("startBtn").textContent = "Stop";
+  setRunning(true);
   setPill("listening");
 }
 
@@ -299,11 +336,13 @@ function stop() {
   stream = ctx = ws = null;
   if (w) { w.onclose = w.onmessage = null; if (w.readyState <= 1) w.close(); }
   $("conn").textContent = replaced ? "open in another tab" : "disconnected"; $("conn").className = "badge off";
-  $("startBtn").textContent = "Start";
+  setRunning(false);
   setPill("idle");
 }
 
 $("startBtn").onclick = () => (stream ? stop() : start().catch((e) => alert(`Could not start: ${e.message}`)));
 $("visionMode").onchange = (e) => send({ type: "set", vision_mode: e.target.value });
 $("fps").onchange = () => stream && startVideo();
-$("resetBtn").onclick = () => { send({ type: "reset" }); $("log").innerHTML = ""; };
+$("resetBtn").onclick = () => { send({ type: "reset" }); $("log").innerHTML = ""; agentEl = null; };
+
+setPill("idle");

@@ -26,6 +26,19 @@ Measured results:
   client TTFAB is **mean 463 ms, median 454 ms** (85 % of turns < 500 ms). Live numbers with Groq + Deepgram are in §6 and depend on the
   network path to the providers.
 
+**Requirement map.**
+
+| requirement | where | status |
+|---|---|---|
+| webcam + mic streamed to the server over one connection | `web/app.js`, `server/session.py` | done |
+| VAD with low false starts under noise | `server/audio/`, §2 | F1 0.94–0.97, 0 false starts |
+| keyframe filtering / token optimisation | `server/vision/`, §3 | 3.3 % of frames kept, 100 % event recall |
+| streamed ASR → VLM → TTS with sentence chunking | `server/pipeline/`, §4 | done |
+| TTFAB < 500 ms | §6 | met with simulated model timings (mean 463 ms); live from India on free tiers ~0.8–1.2 s, explained in §6 |
+| barge-in < 150 ms | §5 | ~96 ms voice onset → stop (p95 103 ms); server cancel < 1 ms |
+| one coherent voice, robust to limits | §6b | single active session, Groq → OpenAI failover, spoken notices instead of silence |
+| reproducibility | §9, CI | 38 tests; CI also builds the Docker image and runs an end-to-end benchmark inside it |
+
 ---
 
 ## 1. System overview
@@ -332,6 +345,29 @@ image requests used up the 7,000 tokens/min budget, and the committed answers go
   voice (transcripts like "Deloitte is a global…", repeating its previous answer). An
   interruption whose transcript is mostly a contiguous run of what the agent was saying at
   that moment is now ignored, and playback resumes. Headphones are still recommended.
+- **Daily quota.** The 200,000 tokens/day limit ran out during testing. A daily 429 now stops
+  image requests and speculation until Groq's retry time, and the model is told it cannot
+  see the camera so it says so honestly. A parser bug read "try again in 1m30s" as 30 s; it
+  now handles minutes and hours.
+- **One voice.** A user heard two voices at once. A second click on Start while the camera
+  was still opening had created a second socket and server session in the same page, and both
+  answered. Now Start runs once, a page never holds two sockets, the server keeps one active
+  session (a newer tab takes over and the old one is muted and told why, without
+  reconnecting), and the player never plays two answers at once (`test_second_connection_replaces_the_first`).
+- **Provider failover.** `server/llm/fallback.py` puts Groq first (fastest first token) and
+  OpenAI second. A request goes to OpenAI when Groq is known to be limited (a recent 429, its
+  daily quota, or too little per-minute budget for an image turn), and a Groq 429 *before any
+  text* re-sends the same request to OpenAI, so the user hears one answer instead of an
+  apology. OpenAI images go with `detail=low`, which costs far fewer tokens than on Groq and
+  loses nothing, because keyframes are already ≤ 512 px. Each turn records which model
+  answered. A bad key or no credit is reported as such, not as a rate limit.
+
+**Regression check after these changes (mock providers, 27 turns with barge-in, 11 Dec 2026):**
+client TTFAB mean 478 ms / p50 486 ms (78 % < 500 ms), speculation hit rate 100 %, barge-in
+voice onset → interrupt mean 95 ms / p95 106 ms, server cancel 0.1 ms. This matches the
+original run within mock-timing jitter. Note: a `.env` written for live use had been
+applying the 7,000 tokens/min limit to mock mode too (mean 624 ms, speculation skipped); the
+limit now applies to live providers only.
 
 ## 7. Design decisions and trade-offs
 
@@ -349,13 +385,15 @@ image requests used up the 7,000 tokens/min budget, and the committed answers go
   licensed, ONNX).
 - Deepgram Flux (turn detection inside the recogniser) to remove the separate Finalize round trip.
 - Deploy the server next to the providers and measure the network share of TTFAB separately.
+- Measure OpenAI's first token from India against Groq's on the same benchmark, and route
+  per turn by measured latency rather than a fixed order.
 - Add question-aware frame selection: weight keyframes by similarity to the question
   (e.g. a CLIP score), following the keyframe/key-token selection literature (KTV,
   StreamingTOM).
 
 ## 9. Reproducing everything
 ```powershell
-.\scripts\setup.ps1                                  # deps + tests (20 pass)
+.\scripts\setup.ps1                                  # deps + tests (38 pass)
 .\.venv\Scripts\python -m bench.bench_vad            # §2 table
 .\.venv\Scripts\python -m bench.bench_vision         # §3 table
 $env:PROVIDERS="mock"; .\.venv\Scripts\python -m server.main   # in one terminal

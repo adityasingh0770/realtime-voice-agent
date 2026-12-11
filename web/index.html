@@ -4,78 +4,120 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Realtime Multimodal Voice Agent</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230F9D8F'/%3E%3Cpath d='M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <header>
+  <header class="topbar">
     <div class="brand">
-      <h1>Realtime Multimodal Voice Agent</h1>
-      <span class="sub">webcam + mic in, streamed speech out &middot; target TTFAB &lt; 500 ms</span>
+      <span class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><path d="M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4"/></svg>
+      </span>
+      <div>
+        <div class="brand-name">Voice Agent</div>
+        <div class="brand-sub">Sees, listens and answers in real time</div>
+      </div>
     </div>
-    <div class="header-right">
+    <div class="chips">
+      <span id="conn" class="badge off">disconnected</span>
       <span id="providers" class="badge">offline</span>
       <span id="rtt" class="badge">RTT –</span>
-      <span id="conn" class="badge off">disconnected</span>
-      <button id="startBtn" class="primary">Start</button>
     </div>
   </header>
 
-  <main>
-    <section class="left">
-      <div class="video-wrap">
+  <main class="layout">
+    <section class="stage-col">
+      <div class="stage" id="stage">
         <video id="video" autoplay playsinline muted></video>
-        <div id="statePill" class="pill idle">idle</div>
-        <div class="vad"><div id="vadBar"></div></div>
-      </div>
-      <div class="card">
-        <div class="card-title">Visual buffer <span class="muted">(keyframes kept by the filter)</span></div>
-        <div id="keyframes" class="keyframes"></div>
-        <div class="stats-row" id="visionStats">
-          <div><b id="vsIn">0</b><span>frames in</span></div>
-          <div><b id="vsKept">0</b><span>keyframes</span></div>
-          <div><b id="vsSaved">0%</b><span>frames filtered</span></div>
-          <div><b id="vsMs">0</b><span>ms / frame</span></div>
+
+        <div class="stage-top">
+          <div id="statePill" class="pill idle">idle</div>
+          <div class="timer" id="timer" hidden><span class="rec-dot"></span><span id="timerText">00:00</span></div>
         </div>
-        <div class="controls">
-          <label>Vision mode
+
+        <figure class="bubble" id="seeBubble" hidden>
+          <img id="seeImg" alt="Latest keyframe the agent can see" />
+          <figcaption>agent's view</figcaption>
+        </figure>
+
+        <div class="welcome" id="welcome">
+          <div class="welcome-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M15 10l4.55-2.28A1 1 0 0 1 21 8.62v6.76a1 1 0 0 1-1.45.9L15 14M5 18h8a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2z"/></svg>
+          </div>
+          <h2>Talk to an agent that can see you</h2>
+          <p>Ask anything, hold something up to the camera, or interrupt it mid-sentence.
+            It answers out loud as soon as you stop talking.</p>
+        </div>
+
+        <div class="dock">
+          <div class="level" title="Microphone level"><div id="vadBar"></div></div>
+          <button id="startBtn" class="rec" aria-label="Start conversation">
+            <span class="rec-icon" aria-hidden="true"></span><span class="rec-label">Start</span>
+          </button>
+          <button id="resetBtn" class="ghost" title="Forget the conversation so far">Clear memory</button>
+        </div>
+      </div>
+
+      <div class="insights">
+        <div class="card latency">
+          <div class="card-head"><h3>Latency</h3><span class="hint">end of speech → first audio</span></div>
+          <div class="hero-metric"><b id="lastTtfab">&ndash;</b><span>ms, last answer</span></div>
+          <div class="mini">
+            <div><b id="p50">&ndash;</b><span>p50</span></div>
+            <div><b id="p95">&ndash;</b><span>p95</span></div>
+            <div><b id="under">&ndash;</b><span>under 500 ms</span></div>
+          </div>
+          <div id="breakdown" class="breakdown"></div>
+          <div class="legend">
+            <span class="lg ep">endpoint</span><span class="lg asr">ASR</span>
+            <span class="lg llm">LLM</span><span class="lg tts">TTS</span>
+          </div>
+          <div class="bargein"><span class="dot-coral"></span>Barge-in: <span id="bargein">no interruptions yet</span></div>
+        </div>
+
+        <div class="card vision">
+          <div class="card-head"><h3>Visual memory</h3><span class="hint">keyframes kept by the filter</span></div>
+          <div id="keyframes" class="keyframes"><div class="kf-empty">Keyframes appear here once the camera is on.</div></div>
+          <div class="mini four">
+            <div><b id="vsIn">0</b><span>frames in</span></div>
+            <div><b id="vsKept">0</b><span>kept</span></div>
+            <div><b id="vsSaved">0%</b><span>filtered</span></div>
+            <div><b id="vsMs">0</b><span>ms / frame</span></div>
+          </div>
+        </div>
+
+        <div class="card settings">
+          <div class="card-head"><h3>Settings</h3></div>
+          <label>How images are sent
             <select id="visionMode">
-              <option value="mosaic">mosaic (N frames, 1 image)</option>
-              <option value="multi">multi (N images)</option>
-              <option value="latest">latest (1 image)</option>
+              <option value="mosaic">Mosaic: frames in one image</option>
+              <option value="multi">Multi: one image per frame</option>
+              <option value="latest">Latest frame only</option>
             </select>
           </label>
-          <label>Camera fps
+          <label>Camera frames per second
             <select id="fps"><option>2</option><option selected>4</option><option>8</option></select>
           </label>
-          <button id="resetBtn">Clear memory</button>
+          <p class="tip"><span aria-hidden="true">🎧</span> Use headphones, so the agent never hears its own voice.</p>
         </div>
       </div>
     </section>
 
-    <section class="right">
-      <div class="card latency">
-        <div class="card-title">Latency</div>
-        <div class="big">
-          <div><span class="label">last TTFAB</span><b id="lastTtfab">&ndash;</b><span class="unit">ms</span></div>
-          <div><span class="label">p50</span><b id="p50">&ndash;</b></div>
-          <div><span class="label">p95</span><b id="p95">&ndash;</b></div>
-          <div><span class="label">&lt;500 ms</span><b id="under">&ndash;</b></div>
+    <aside class="card convo">
+      <div class="card-head"><h3>Conversation</h3><span class="hint">live transcript</span></div>
+      <div id="log" class="log">
+        <div class="log-empty" id="logEmpty">
+          <p>Your conversation shows up here. Try:</p>
+          <ul>
+            <li>“What am I holding?”</li>
+            <li>“What colour is my shirt?”</li>
+            <li>“Explain that more simply.”</li>
+          </ul>
         </div>
-        <div id="breakdown" class="breakdown"></div>
-        <div class="legend">
-          <span class="lg asr">ASR finalize</span><span class="lg ep">endpoint wait</span>
-          <span class="lg llm">LLM first token</span><span class="lg tts">TTS first byte</span>
-        </div>
-        <div class="bargein">Barge-in: <span id="bargein">no interruptions yet</span></div>
       </div>
-      <div class="card convo">
-        <div class="card-title">Conversation</div>
-        <div id="log" class="log"></div>
-        <div id="interim" class="interim"></div>
-      </div>
-    </section>
+      <div id="interim" class="interim"></div>
+    </aside>
   </main>
-  <footer>Use headphones for the best barge-in experience (prevents the agent hearing itself).</footer>
   <script src="/static/app.js"></script>
 </body>
 </html>

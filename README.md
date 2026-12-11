@@ -35,13 +35,22 @@ Put two free API keys in `.env` (created from `.env.example`):
 |---|---|---|
 | `GROQ_API_KEY` | https://console.groq.com/keys | vision-language model (`qwen/qwen3.8-27b`) |
 | `DEEPGRAM_API_KEY` | https://console.deepgram.com | streaming speech-to-text (`nova-3`) and TTS (`aura-2`) |
+| `OPENAI_API_KEY` *(optional)* | https://platform.openai.com/api-keys | backup or main vision-language model (`gpt-4.1-mini`), much larger limits |
+
+With both LLM keys set, Groq answers first (fastest first token) and OpenAI takes over the
+moment Groq is rate limited, so the user hears an answer instead of an apology.
 
 ```powershell
 .\.venv\Scripts\python -m server.main
 ```
 
 Open http://127.0.0.1:8000, click **Start** and allow camera and microphone. **Use headphones**
-so the agent does not hear itself.
+so the agent does not hear itself. Only one tab can talk to the agent at a time: opening a
+second tab takes over and the first one stops, so you never hear two voices.
+
+The page shows the camera with the live state (listening / you're speaking / thinking /
+speaking), a round bubble with the latest keyframe the model sees, a session timer, the
+conversation, per-turn latency with a stage-by-stage bar, the keyframe strip and the settings.
 
 **No keys?** The server starts in **mock mode** (`PROVIDERS=mock`). The real VAD, vision
 filter, turn-taking, barge-in, transport and metrics all run, with simulated ASR/LLM/TTS
@@ -129,13 +138,16 @@ impossible. The pipeline works in four steps:
 
 ### Rate limits (free tier)
 Groq's free tier allows about 7,000 input tokens per minute for the vision model, which is
-roughly three image questions a minute. The server keeps a 60 s ledger of tokens sent,
-corrected with the real `usage` and with the "Used" figure in any 429 response. Other tabs
-using the same key are counted that way too. With that ledger:
+roughly three image questions a minute, and 200,000 tokens per day. The server keeps a token
+bucket that refills like Groq's meter, corrected with the real `usage` and with the "Used"
+figure in any 429 response. Other tabs using the same key are counted that way too. With it:
 - a speculative answer starts only if the budget would still cover the real answer after a
   miss;
 - if an image would not fit, the answer is given without it (the model is told why);
-- if the provider still refuses, the agent *says* it is rate limited instead of staying
+- once the daily quota is used up, images and speculation stop until Groq's retry time;
+- with `OPENAI_API_KEY` set, a limited Groq request is re-sent to OpenAI before any word is
+  spoken (`server/llm/fallback.py`), and Groq is skipped until its back-off ends;
+- if every provider still refuses, the agent *says* it is rate limited instead of staying
   silent.
 
 ---
@@ -165,8 +177,11 @@ Start the server, then (`--url ws://127.0.0.1:8000/ws` by default):
 ```powershell
 .\.venv\Scripts\python -m pytest -q
 ```
-There are 20 tests:
+There are 38 tests:
 - chunker and think-tag filtering;
+- LLM clients against a fake HTTP server: streaming, rejected fields, daily vs per-minute
+  limits, no-credit errors, Groq → OpenAI failover;
+- token budget, vision gate, degradation, echo guard, one active session;
 - VAD state machine and barge-in profile;
 - keyframe filter: noise, flicker, shake, colour changes, mosaic;
 - turn manager: speculation hit/cancel, barge-in under 150 ms, false endpoint, wordless-interruption resume;
@@ -183,9 +198,12 @@ Every latency and quality knob is an environment variable; see `.env.example` an
 | `BARGEIN_THRESHOLD` / `BARGEIN_MS` | 0.7 / 96 | how sure and how long user speech must be to interrupt |
 | `VISION_MODE` | mosaic | `mosaic` (N frames in 1 image), `multi` (N images), `latest` |
 | `SPEC_MAX_ATTEMPTS` | 3 | cap on speculative LLM calls per turn (rate limits) |
+| `LLM_PROVIDER` | auto | `auto` (every LLM key present, Groq first), `groq`, `openai`, `groq+openai` |
 | `GROQ_MODEL` | qwen/qwen3.8-27b | any Groq vision model |
+| `OPENAI_MODEL` | gpt-4.1-mini | any OpenAI vision model; images are sent with `detail=low` |
 | `DEEPGRAM_HOST` | api.deepgram.com | `api.eu.deepgram.com` was ~200 ms faster for ASR finalize from India |
-| `LLM_INPUT_TPM` | 7000 (live), 0 (mock) | provider input-token limit per minute; 0 = unlimited |
+| `LLM_INPUT_TPM` | 7000 | Groq input-token limit per minute (live only); 0 = unlimited |
+| `OPENAI_INPUT_TPM` | 0 | optional client-side limit for OpenAI (paid tiers are large) |
 | `VISION_GATE` | auto | `auto` (image only for visual questions), `always`, `never` |
 
 ## Project layout
@@ -222,8 +240,9 @@ tests/                 pytest suite
 - Latency depends on the network path to Groq and Deepgram, and on the free tier. Groq
   answered text in ~80 ms and image questions in ~350 ms from India; Deepgram's EU region was
   faster than the US one. REPORT.md §6 has the measured live numbers.
-- On the free tier the agent can answer about three image questions per minute. Beyond that
-  it answers without the image or says it is rate limited.
+- On Groq's free tier alone the agent can answer about three image questions per minute and
+  runs out of daily quota after roughly 100 image questions. Beyond that it answers without
+  the image or says it is rate limited; adding an OpenAI key removes this limit.
 - The semantic endpoint check is a text heuristic (punctuation + continuation words). An
   audio-based end-of-turn model such as Pipecat's Smart Turn v3 would be the next step.
 - Benchmark speech is synthetic (TTS voices), and the scenes are synthetic shapes with exact
